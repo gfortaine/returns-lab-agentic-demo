@@ -1,0 +1,77 @@
+{
+  "reference_date": "2026-10-12",
+  "orders": [
+    {
+      "order_id": "LAB-NORTH-7101",
+      "customer_email": "demo@returns-lab.example",
+      "market": "NORTH",
+      "status": "delivered",
+      "delivery_date": "2026-10-02",
+      "items": [
+        {"item_id": "N7101-A", "name": "Linen Desk Lamp", "category": "lighting", "price_minor": 4680}
+      ]
+    },
+    {
+      "order_id": "LAB-NORTH-7102",
+      "customer_email": "boundary@returns-lab.example",
+      "market": "NORTH",
+      "status": "delivered",
+      "delivery_date": "2026-09-24",
+      "items": [
+        {"item_id": "N7102-A", "name": "Recycled Canvas Desk Mat", "category": "home", "price_minor": 2175},
+        {"item_id": "N7102-B", "name": "Copper Polish Concentrate", "category": "chemical", "price_minor": 925}
+      ]
+    },
+    {
+      "order_id": "LAB-NORTH-7103",
+      "customer_email": "north-late@returns-lab.example",
+      "market": "NORTH",
+      "status": "delivered",
+      "delivery_date": "2026-09-23",
+      "items": [
+        {"item_id": "N7103-A", "name": "Ripple Pencil Tray", "category": "stationery", "price_minor": 1430}
+      ]
+    },
+    {
+      "order_id": "LAB-COAST-8201",
+      "customer_email": "coast@returns-lab.example",
+      "market": "COAST",
+      "status": "delivered",
+      "delivery_date": "2026-10-06",
+      "items": [
+        {"item_id": "C8201-A", "name": "Cedar Room Diffuser", "category": "fragrance", "price_minor": 2860},
+        {"item_id": "C8201-B", "name": "Cork Notebook", "category": "stationery", "price_minor": 1120}
+      ]
+    },
+    {
+      "order_id": "LAB-COAST-8202",
+      "customer_email": "coast-edge@returns-lab.example",
+      "market": "COAST",
+      "status": "delivered",
+      "delivery_date": "2026-10-03",
+      "items": [
+        {"item_id": "C8202-A", "name": "Speckled Cable Clip", "category": "home", "price_minor": 640}
+      ]
+    },
+    {
+      "order_id": "LAB-COAST-8203",
+      "customer_email": "coast-late@returns-lab.example",
+      "market": "COAST",
+      "status": "delivered",
+      "delivery_date": "2026-10-02",
+      "items": [
+        {"item_id": "C8203-A", "name": "Felt Cable Sleeve", "category": "home", "price_minor": 860}
+      ]
+    },
+    {
+      "order_id": "LAB-COAST-8204",
+      "customer_email": "pending@returns-lab.example",
+      "market": "COAST",
+      "status": "in_transit",
+      "delivery_date": null,
+      "items": [
+        {"item_id": "C8204-A", "name": "Folded Paper Calendar", "category": "stationery", "price_minor": 1290}
+      ]
+    }
+  ]
+}

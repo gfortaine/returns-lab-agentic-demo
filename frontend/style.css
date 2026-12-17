@@ -1,0 +1,70 @@
+:root {
+  color-scheme: dark;
+  color: #e9f4f8;
+  background: #0a1322;
+  font: 16px/1.5 system-ui, sans-serif;
+  --panel: #111f33;
+  --line: #39516b;
+  --muted: #b7cada;
+  --teal: #72e5cf;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; background: radial-gradient(ellipse at top, #153544, transparent 38rem); }
+main { max-width: 48rem; margin: auto; padding: clamp(12px, 4vw, 40px) 12px; }
+header, .privacy, .messages, .actions, form { padding-inline: clamp(14px, 4vw, 28px); }
+.shell, .demo-guide {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  overflow: hidden;
+}
+.shell { box-shadow: 0 16px 48px #02091680; }
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-block: 20px;
+  background: linear-gradient(115deg, #10243a, #12373f);
+}
+h1 { margin: 2px 0 0; font-size: clamp(1.5rem, 5vw, 2.25rem); letter-spacing: -.025em; }
+.eyebrow { margin: 0; letter-spacing: .13em; font-size: .73rem; font-weight: 700; color: var(--teal); }
+.privacy { margin: 0; padding-block: 10px; border-block: 1px solid var(--line); }
+.privacy, .demo-guide { color: var(--muted); font-size: .875rem; }
+.demo-guide { margin-bottom: 14px; padding: 8px 16px; overflow-wrap: anywhere; }
+.demo-guide summary { padding: 4px 0; cursor: pointer; color: var(--teal); font-weight: 700; }
+.demo-guide ol { padding-left: 1.4em; margin: 6px 0; }
+.demo-guide p { margin: 8px 0 4px; }
+.demo-guide code { color: #e9f4f8; }
+
+.messages { padding-block: 16px; min-height: 9rem; max-height: 48vh; overflow: auto; }
+.row { display: flex; margin-bottom: 10px; }
+.row p {
+  margin: 0;
+  max-width: 90%;
+  padding: 9px 13px;
+  border-radius: 12px;
+  background: #20334b;
+  overflow-wrap: anywhere;
+}
+.you { justify-content: flex-end; }
+.you p { background: #164750; }
+.error { color: #ffb3af; }
+.actions, form { display: flex; gap: 8px; }
+.actions { flex-wrap: wrap; padding-bottom: 12px; }
+form { padding-block: 12px 16px; border-top: 1px solid var(--line); }
+select, input, button {
+  font: inherit;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  background: #172941;
+  color: inherit;
+}
+input { width: 100%; min-width: 0; }
+input::placeholder { color: var(--muted); }
+button { cursor: pointer; }
+button:disabled, input:disabled { opacity: .58; cursor: default; }
+.primary { background: var(--teal); border-color: var(--teal); color: #09262b; font-weight: 700; }
+:where(input, select, button, summary):focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }

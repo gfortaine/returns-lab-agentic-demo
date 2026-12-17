@@ -1,0 +1,14 @@
+{
+  "name": "returns-lab",
+  "private": true,
+  "scripts": {
+    "build": "esbuild frontend/src.tsx --bundle --minify --outfile=frontend/app.js"
+  },
+  "dependencies": {
+    "react": "19.3.0",
+    "react-dom": "19.3.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}
