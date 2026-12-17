@@ -9,7 +9,7 @@ import secrets
 import threading
 import time
 
-from factory.intake_fixtures import ALLOWED
+from factory.intake_fixtures import ALLOWED, GUIDED_ORDERS, UTTERANCES
 from factory.storage import SqliteConfirmation
 from returns_policy import MARKETS, exclusion
 
@@ -28,6 +28,19 @@ CANONICAL_REASONS.update({
     "Doesn't fit my desk.": REASONS["en"][0],
     "Doesn’t fit my desk.": REASONS["en"][0],
 })
+SHELF_REASON = {
+    "en": REASONS["en"][1],
+    "fr": "L’article est trop haut pour mon étagère.",
+    "ja": "棚に入れるには高さがありすぎます。",
+}
+
+
+def translated_reason(reason, lang):
+    return SHELF_REASON[lang] if reason == REASONS["en"][1] else REASONS[lang][0]
+
+
+def item_name(item, lang):
+    return item.get("names", {}).get(lang, item["name"])
 LANG = {
     "en": {
         "identity": "To start a return, please enter the order ID and the email used to place the order.",
@@ -93,14 +106,17 @@ class Session:
     item_id: str | None = None
     reason: str | None = None
     token: str | None = None
+    return_id: str | None = None
+    notice: tuple[str, str | None] | None = None
     stage: str = "intake"
     locale: str = "en"
     intake_source: str = "rules"
     updated: float = field(default_factory=time.monotonic)
     lock: object = field(default_factory=threading.Lock)
+    scope: str = ""
 
     def set_item(self, item_id):
-        self.item_id, self.reason, self.token = item_id, None, None
+        self.item_id, self.reason, self.token, self.return_id = item_id, None, None, None
 
 
 class Agent:
@@ -113,58 +129,125 @@ class Agent:
         self.sessions = {}
         self.lock = threading.Lock()
 
-    def session(self, sid):
+    def session(self, sid, *, create=True, guided=False):
         with self.lock:
             now = time.monotonic()
             self.sessions = {key: value for key, value in self.sessions.items() if value.updated > now - 1800}
             if sid not in self.sessions:
+                if not create:
+                    return None, Session()
                 sid = secrets.token_urlsafe(24)
                 if len(self.sessions) >= 500:
                     raise ValueError("Too many active sessions. Please try again later.")
-                self.sessions[sid] = Session()
+                self.sessions[sid] = Session(scope=sid if guided else "")
             s = self.sessions[sid]
             s.updated = now
             return sid, s
 
     def turn(self, sid=None, message="", action=None, value=None, locale=None):
-        sid,s = self.session(sid)
+        guided = action == "start"
+        if guided and (sid is not None or not isinstance(value, str) or value not in GUIDED_ORDERS or message):
+            raise ValueError("Expected a public demo scenario and a new session.")
+        sid,s = self.session(sid, create=action != "present", guided=guided)
         with s.lock:
-            ans = self._turn(s, message, action, value, locale)
-            return {"session":sid, "locale":s.locale, "stage":s.stage, "intake_source":s.intake_source, **ans}
+            if guided:
+                locale = locale if locale in LANG else "fr"
+                self._turn(s, UTTERANCES[locale], None, None, locale)
+                # Known guided intent takes precedence over the advisory intake classification.
+                s.stage = "intake"
+                ans = self._turn(s, f"{value} {GUIDED_ORDERS[value]}", None, None, locale)
+            else:
+                ans = self._turn(s, message, action, value, locale)
+            lang = locale if action == "present" and locale in LANG else s.locale
+            return {"session":sid, "locale":lang, "stage":s.stage, "intake_source":s.intake_source,
+                    **ans, "view":self._view(s, lang)}
+
+    def _view(self, s, lang):
+        view = {"notice": s.notice[0] if s.notice else None}
+        if s.verified:
+            order = self.orders[s.verified]
+            view.update(order=order["order_id"], market=order["market"],
+                        items={i["item_id"]: item_name(i, lang) for i in order["items"]},
+                        item=s.item_id)
+        if s.stage == "reason":
+            view["reasons"] = [
+                {"key":"desk", "value":REASONS[lang][0], "label":REASONS[lang][0]},
+                {"key":"shelf", "value":REASONS["en"][1], "label":SHELF_REASON[lang]},
+            ]
+        if s.reason:
+            view["reason"] = translated_reason(s.reason, lang)
+        return view
 
     def _turn(self, s, raw_message, action, value, locale):
-        message = raw_message.strip()
-        if locale in LANG:
-            s.locale = locale
-        elif re.search(r"[ぁ-んァ-ン一-龯]", message):
-            s.locale = "ja"
-        elif re.search(r"\b(?:bonjour|retourner|retour|commande|article|souhaite)\b", message, re.I):
-            s.locale = "fr"
+        message = "" if action == "present" else raw_message.strip()
+        if action == "present":
+            lang = locale if locale in LANG else s.locale
+        else:
+            s.notice = None
+            if locale in LANG:
+                s.locale = locale
+            elif re.search(r"[ぁ-んァ-ン一-龯]", message):
+                s.locale = "ja"
+            elif re.search(r"\b(?:bonjour|retourner|retour|commande|article|souhaite)\b", message, re.I):
+                s.locale = "fr"
+            lang = s.locale
 
         def say(key, choices=None, **kw):
-            return {"message":LANG[s.locale][key].format(**kw), "choices":choices or []}
+            return {"message":LANG[lang][key].format(**kw), "choices":choices or []}
 
         def review():
             order = self.orders[s.verified]
             item = next(i for i in order["items"] if i["item_id"] == s.item_id)
-            reason = s.reason
+            reason = translated_reason(s.reason, lang) if action == "present" else s.reason
             if reason and not reason.endswith((".", "!", "?", "。", "！", "？")):
-                reason += "。" if s.locale == "ja" else "."
+                reason += "。" if lang == "ja" else "."
             return say("review", [{"action":"confirm","value":s.token},{"action":"change"},{"action":"cancel"}],
-                       item=item["name"], order=order["order_id"], market=order["market"], reason=reason)
+                       item=item_name(item, lang) if action == "present" else item["name"],
+                       order=order["order_id"], market=order["market"], reason=reason)
 
         def items():
-            return say("item", [{"action":"item","value":i["item_id"],"label":i["name"]}
+            return say("item", [{"action":"item","value":i["item_id"],
+                                 "label":item_name(i, lang) if action == "present" else i["name"]}
                                 for i in self.orders[s.verified]["items"]] + [{"action":"human"}])
 
         def reason_prompt():
             return say("reason", [{"action":"change"},{"action":"cancel"}],
-                       reasons=", ".join(f"“{reason}”" for reason in REASONS[s.locale]))
+                       reasons=", ".join(f"“{reason}”" for reason in REASONS[lang]))
+
+        def condition():
+            return say("condition", [{"action":"condition_ok"},{"action":"condition_no"},
+                                     {"action":"change"},{"action":"cancel"}])
+
+        def done():
+            return {**say("done", [{"action":"change"},{"action":"reset"}], rid=s.return_id),
+                    "return_id":s.return_id}
+
+        def notice(key, choices, why=None):
+            s.notice = (key, why)
+            return show_notice(key, choices, why)
+
+        def show_notice(key, choices, why):
+            if why:
+                market = self.orders[s.verified]["market"]
+                return say(key, choices, why=LANG[lang][why].format(days=MARKETS[market][0], market=market))
+            return say(key, choices)
 
         def handoff():
             s.token = None
             s.stage = "handoff"
             return say("handoff", [{"action":"reset"}])
+
+        if action == "present":
+            if s.stage == "done":
+                return done()
+            current = {
+                "item": items, "reason": reason_prompt, "condition": condition, "review": review,
+                "handoff": lambda: say("handoff", [{"action":"reset"}]),
+            }.get(s.stage, lambda: say("identity"))()
+            if s.notice:
+                key, why = s.notice
+                return show_notice(key, current["choices"], why)
+            return current
 
         if action == "reset":
             s.intake_source = "rules"
@@ -175,32 +258,32 @@ class Agent:
         if action == "cancel" or re.fullmatch(r"(?:cancel|stop|annuler|annulez|キャンセル)[.!]?", message, re.I):
             s.set_item(None)
             s.stage = "item" if s.verified else "intake"
-            return say("canceled", [{"action":"change"}] if s.verified else [{"action":"reset"}])
+            return notice("canceled", [{"action":"change"}] if s.verified else [{"action":"reset"}])
         human = HUMAN.fullmatch(message.rstrip(".!?。！？")) if s.stage == "reason" else HUMAN.search(message)
         if action == "human" or human:
             return handoff()
         if action == "confirm":
             if (s.stage not in {"review", "done"} or not s.token or not value
                     or not hmac.compare_digest(s.token.encode(), value.encode())):
-                return say("stale", review()["choices"] if s.stage == "review" else [{"action":"reset"}])
+                return notice("stale", review()["choices"] if s.stage == "review" else [{"action":"reset"}])
             order = self.orders[s.verified]
             item = next(i for i in order["items"] if i["item_id"] == s.item_id)
             # A token is only minted after condition attestation for the exact snapshot.
-            why = self.policy(order,item,s.locale)
+            why = self.policy_reason(order,item)
             if why:
                 s.set_item(None)
                 s.stage = "item"
-                return say("denied", items()["choices"], why=why)
-            receipt = self.store.commit(s.token, order, item, s.reason)
+                return notice("denied", items()["choices"], why)
+            receipt = self.store.commit(s.token, order, item, s.reason, scope=s.scope)
             if receipt is None:
                 s.set_item(None)
                 s.stage = "item"
-                if self.store.exists(order["order_id"], item["item_id"]):
-                    return say("already", items()["choices"])
-                return say("stale", items()["choices"])
-            rid = receipt.return_id
+                if self.store.exists(order["order_id"], item["item_id"], scope=s.scope):
+                    return notice("already", items()["choices"])
+                return notice("stale", items()["choices"])
+            s.return_id = receipt.return_id
             s.stage = "done"
-            return {**say("done", [{"action":"change"},{"action":"reset"}], rid=rid), "return_id":rid}
+            return done()
         if not s.verified:
             if s.stage == "handoff":
                 return handoff()
@@ -209,12 +292,12 @@ class Agent:
                 s.candidate_id = mid.group().upper()
             if em:
                 order = self.orders.get(s.candidate_id)
-                known = order and hmac.compare_digest(order["customer_email"].casefold().encode(),
-                                                       em.group().casefold().encode())
-                if known:
+                email = order["customer_email"].casefold() if order else None
+                if (email and (not s.scope or email == GUIDED_ORDERS.get(s.candidate_id))
+                        and hmac.compare_digest(email.encode(), em.group().casefold().encode())):
                     s.verified,s.stage = order["order_id"],"item"
                     return items()
-                return say("invalid")
+                return notice("invalid", [])
             if self.model and raw_message in ALLOWED:
                 pred = self.model.predict(raw_message)
                 if pred.get("intent") in {"return","human","unsupported","uncertain"}:
@@ -239,11 +322,11 @@ class Agent:
             item = next((i for i in order["items"] if i["item_id"] == wanted),None)
             if not item:
                 return items()
-            why = self.policy(order,item,s.locale)
+            why = self.policy_reason(order,item)
             if why:
-                return say("denied", items()["choices"], why=why)
-            if self.store.exists(order["order_id"],item["item_id"]):
-                return say("already", items()["choices"])
+                return notice("denied", items()["choices"], why)
+            if self.store.exists(order["order_id"], item["item_id"], scope=s.scope):
+                return notice("already", items()["choices"])
             s.set_item(wanted)
             s.stage = "reason"
             return reason_prompt()
@@ -253,38 +336,40 @@ class Agent:
                 return reason_prompt()
             s.reason = reason
             s.stage = "condition"
-            return say("condition", [{"action":"condition_ok"},{"action":"condition_no"},{"action":"change"},{"action":"cancel"}])
+            return condition()
         if s.stage == "condition":
             if action == "condition_no":
                 s.set_item(None)
                 s.stage = "item"
-                return say("denied", items()["choices"], why=LANG[s.locale]["condition_fail"])
+                return notice("denied", items()["choices"], "condition_fail")
             if action == "condition_ok":
                 order = self.orders[s.verified]
                 item = next(i for i in order["items"] if i["item_id"] == s.item_id)
-                why = self.policy(order, item, s.locale)
+                why = self.policy_reason(order, item)
                 if why:
                     s.set_item(None)
                     s.stage = "item"
-                    return say("denied", items()["choices"], why=why)
-                s.token = self.store.issue(order, item, s.reason)
+                    return notice("denied", items()["choices"], why)
+                s.token = self.store.issue(order, item, s.reason, scope=s.scope)
                 s.stage = "review"
                 return review()
-            return say("condition", [{"action":"condition_ok"},{"action":"condition_no"},{"action":"change"},{"action":"cancel"}])
+            return condition()
         if s.stage == "review":
             if re.fullmatch(r"(?:no|non|いいえ)[.!]?",message,re.I):
                 s.set_item(None)
                 s.stage = "item"
-                return say("canceled", items()["choices"])
+                return notice("canceled", items()["choices"])
             return review()
         if s.stage == "done":
             return items()
         return items()
 
     def policy(self, order, item, locale):
-        copy = LANG[locale]
-        if order["status"]!="delivered" or not order.get("delivery_date"):
-            return copy["status"]
         market = order["market"]
-        why = exclusion(market, item["category"], date.fromisoformat(order["delivery_date"]), self.today)
-        return copy[why].format(days=MARKETS[market][0], market=market) if why else None
+        why = self.policy_reason(order, item)
+        return LANG[locale][why].format(days=MARKETS[market][0], market=market) if why else None
+
+    def policy_reason(self, order, item):
+        if order["status"]!="delivered" or not order.get("delivery_date"):
+            return "status"
+        return exclusion(order["market"], item["category"], date.fromisoformat(order["delivery_date"]), self.today)

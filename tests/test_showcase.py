@@ -161,6 +161,77 @@ class FixtureTests(unittest.TestCase):
         self.assertIn("no longer applies", stale["message"])
         self.assertEqual(self.count_returns(), 0)
 
+    def test_guided_locale_refresh_preserves_quote_and_receipt(self):
+        self.agent.model = SimpleNamespace(
+            source="vertex_gemini",
+            predict=lambda _: {"intent": "unsupported", "lang": "en"},
+        )
+        with patch.object(self.agent.model, "predict", wraps=self.agent.model.predict) as predict:
+            start = self.agent.turn(action="start", value="LAB-NORTH-7101", locale="fr")
+            sid = start["session"]
+            self.assertEqual(start["stage"], "item")
+            self.assertEqual(start["view"]["items"]["N7101-A"], "Lampe de bureau en lin")
+            reason = self.agent.turn(sid, action="item", value="N7101-A", locale="fr")
+            desk = next(choice for choice in reason["view"]["reasons"] if choice["key"] == "desk")
+            self.assertEqual(desk["value"], "Cet article ne tient pas sur mon bureau.")
+            self.agent.turn(sid, message=desk["value"], locale="fr")
+            token = self.attest(sid)
+            live = self.agent.sessions[sid]
+            snapshot = (live.verified, live.item_id, live.reason, live.token, live.stage, live.locale)
+            with (patch.object(self.agent.store, "issue") as issue,
+                  patch.object(self.agent.store, "commit") as commit,
+                  patch.object(self.agent.store, "exists") as exists):
+                review = self.agent.turn(sid, action="present", locale="ja",
+                                         message="cancel", value=token)
+                self.assertEqual(review["stage"], "review")
+                self.assertEqual(review["locale"], "ja")
+                self.assertEqual(review["view"]["reason"], "机に収まりません。")
+                self.assertIn("リネンのデスクランプ", review["message"])
+                self.assertIn({"action": "confirm", "value": token}, review["choices"])
+                self.assertNotIn("return_id", review)
+                self.assertEqual(
+                    (live.verified, live.item_id, live.reason, live.token, live.stage, live.locale), snapshot)
+                issue.assert_not_called()
+                commit.assert_not_called()
+                exists.assert_not_called()
+            self.assertEqual(self.count_returns(), 0)
+            done = self.agent.turn(sid, action="confirm", value=token, locale="ja")
+            with patch.object(self.agent.store, "commit") as commit:
+                refresh = self.agent.turn(sid, action="present", locale="en")
+                commit.assert_not_called()
+            self.assertEqual(refresh["stage"], "done")
+            self.assertEqual(refresh["return_id"], done["return_id"])
+            self.assertNotIn("confirm", [choice["action"] for choice in refresh["choices"]])
+            self.assertEqual(self.count_returns(), 1)
+            predict.assert_called_once_with("Je souhaite renvoyer une lampe.")
+
+    def test_guided_blocked_scenarios_refresh_and_keep_item_choices(self):
+        cases = [
+            ("LAB-NORTH-7103", "N7103-A", "18-day", "18日間", None),
+            ("LAB-COAST-8201", "C8201-A", "excluded in COAST", "対象外", "C8201-B"),
+        ]
+        for order, item, english, japanese, alternate in cases:
+            with self.subTest(order=order):
+                start = self.agent.turn(action="start", value=order, locale="en")
+                sid = start["session"]
+                self.assertEqual(self.agent.turn(sid, action="present", locale="fr")["stage"], "item")
+                blocked = self.agent.turn(sid, action="item", value=item)
+                self.assertIn(english, blocked["message"])
+                refreshed = self.agent.turn(sid, action="present", locale="ja")
+                self.assertEqual(refreshed["view"]["notice"], "denied")
+                self.assertIn(japanese, refreshed["message"])
+                self.assertEqual(refreshed["stage"], "item")
+                if alternate:
+                    picked = self.agent.turn(sid, action="item", value=alternate, locale="ja")
+                    self.assertIsNone(picked["view"]["notice"])
+                    self.assertEqual(picked["stage"], "reason")
+        self.assertEqual(self.count_returns(), 0)
+        sessions = len(self.agent.sessions)
+        self.assertIsNone(self.agent.turn("expired-session", action="present", locale="fr")["session"])
+        with self.assertRaises(ValueError):
+            self.agent.turn(action="start", value="LAB-NORTH-7102")
+        self.assertEqual(len(self.agent.sessions), sessions)
+
 
 class GuardTests(unittest.TestCase):
     def test_vertex_allowlist_and_budget(self):
@@ -222,6 +293,7 @@ class GuardTests(unittest.TestCase):
                 self.assertEqual(request("Origin: http://localhost:8791")[0], 200)
                 self.assertEqual(request(f"Origin: {origin}", body=b"{}" + b" " * 8190)[0], 200)
                 self.assertEqual(request(f"Origin: {origin}", body=b"{}" + b" " * 8191)[0], 400)
+                self.assertEqual(request(f"Origin: {origin}", body=b'{"action":"present","locale":"ja"}')[0], 200)
             with patch.object(server, "_public_chat_limit", server._ChatRateLimit()):
                 for _ in range(30):
                     self.assertEqual(request(f"Origin: {origin}")[0], 200)

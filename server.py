@@ -68,13 +68,20 @@ def make_handler(agent, *, extra_origins=(), public_preview=False):
                 self.send_header("Retry-After", str(retry_after))
                 self.send_header("Connection", "close")
             self.end_headers()
-            self.wfile.write(response)
+            if self.command != "HEAD":
+                self.wfile.write(response)
 
         def do_GET(self):
             if self.path == "/health":
                 self.send({"status":"ok","intent_backend":getattr(agent.model, "source", "offline")})
                 return
-            public = {"/":("index.html","text/html"),"/app.js":("app.js","text/javascript"),"/style.css":("style.css","text/css")}
+            public = {
+                "/": ("index.html", "text/html"),
+                "/app.js": ("app.js", "text/javascript"),
+                "/style.css": ("style.css", "text/css"),
+                "/favicon.svg": ("favicon.svg", "image/svg+xml"),
+                "/favicon.ico": ("favicon.svg", "image/svg+xml"),
+            }
             if self.path not in public:
                 self.send({"error":"Not found"},404)
                 return
@@ -84,6 +91,8 @@ def make_handler(agent, *, extra_origins=(), public_preview=False):
                 self.send({"error":"Run npm ci && npm run build first."},503)
                 return
             self.send(path.read_bytes(),media=media+"; charset=utf-8")
+
+        do_HEAD = do_GET
 
         def do_POST(self):
             t = perf_counter()
@@ -116,7 +125,7 @@ def make_handler(agent, *, extra_origins=(), public_preview=False):
                         raise ValueError()
                     if isinstance(val,str) and len(val) > {"message":1000,"value":128}.get(key,64):
                         raise ValueError()
-                if body.get("action") not in {None,"item","change","reset","cancel","human","confirm","condition_ok","condition_no"}:
+                if body.get("action") not in {None,"start","present","item","change","reset","cancel","human","confirm","condition_ok","condition_no"}:
                     raise ValueError()
                 result = agent.turn(sid=body.get("session"), message=body.get("message") or "",
                                     action=body.get("action"), value=body.get("value"), locale=body.get("locale"))

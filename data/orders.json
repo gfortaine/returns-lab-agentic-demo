@@ -8,7 +8,7 @@
       "status": "delivered",
       "delivery_date": "2026-10-02",
       "items": [
-        {"item_id": "N7101-A", "name": "Linen Desk Lamp", "category": "lighting", "price_minor": 4680}
+        {"item_id": "N7101-A", "name": "Linen Desk Lamp", "names": {"fr": "Lampe de bureau en lin", "ja": "リネンのデスクランプ"}, "category": "lighting", "price_minor": 4680}
       ]
     },
     {
@@ -18,8 +18,8 @@
       "status": "delivered",
       "delivery_date": "2026-09-24",
       "items": [
-        {"item_id": "N7102-A", "name": "Recycled Canvas Desk Mat", "category": "home", "price_minor": 2175},
-        {"item_id": "N7102-B", "name": "Copper Polish Concentrate", "category": "chemical", "price_minor": 925}
+        {"item_id": "N7102-A", "name": "Recycled Canvas Desk Mat", "names": {"fr": "Sous-main en toile recyclée", "ja": "再生キャンバスのデスクマット"}, "category": "home", "price_minor": 2175},
+        {"item_id": "N7102-B", "name": "Copper Polish Concentrate", "names": {"fr": "Nettoyant concentré pour cuivre", "ja": "銅用の濃縮クリーナー"}, "category": "chemical", "price_minor": 925}
       ]
     },
     {
@@ -29,7 +29,7 @@
       "status": "delivered",
       "delivery_date": "2026-09-23",
       "items": [
-        {"item_id": "N7103-A", "name": "Ripple Pencil Tray", "category": "stationery", "price_minor": 1430}
+        {"item_id": "N7103-A", "name": "Ripple Pencil Tray", "names": {"fr": "Vide-poche ondulé pour crayons", "ja": "波形のペントレー"}, "category": "stationery", "price_minor": 1430}
       ]
     },
     {
@@ -39,8 +39,8 @@
       "status": "delivered",
       "delivery_date": "2026-10-06",
       "items": [
-        {"item_id": "C8201-A", "name": "Cedar Room Diffuser", "category": "fragrance", "price_minor": 2860},
-        {"item_id": "C8201-B", "name": "Cork Notebook", "category": "stationery", "price_minor": 1120}
+        {"item_id": "C8201-A", "name": "Cedar Room Diffuser", "names": {"fr": "Diffuseur d’intérieur au cèdre", "ja": "シダーのルームディフューザー"}, "category": "fragrance", "price_minor": 2860},
+        {"item_id": "C8201-B", "name": "Cork Notebook", "names": {"fr": "Carnet en liège", "ja": "コルク表紙のノート"}, "category": "stationery", "price_minor": 1120}
       ]
     },
     {
@@ -50,7 +50,7 @@
       "status": "delivered",
       "delivery_date": "2026-10-03",
       "items": [
-        {"item_id": "C8202-A", "name": "Speckled Cable Clip", "category": "home", "price_minor": 640}
+        {"item_id": "C8202-A", "name": "Speckled Cable Clip", "names": {"fr": "Attache-câble mouchetée", "ja": "斑点模様のケーブルクリップ"}, "category": "home", "price_minor": 640}
       ]
     },
     {
@@ -60,7 +60,7 @@
       "status": "delivered",
       "delivery_date": "2026-10-02",
       "items": [
-        {"item_id": "C8203-A", "name": "Felt Cable Sleeve", "category": "home", "price_minor": 860}
+        {"item_id": "C8203-A", "name": "Felt Cable Sleeve", "names": {"fr": "Gaine de câble en feutre", "ja": "フェルトのケーブルカバー"}, "category": "home", "price_minor": 860}
       ]
     },
     {
@@ -70,7 +70,7 @@
       "status": "in_transit",
       "delivery_date": null,
       "items": [
-        {"item_id": "C8204-A", "name": "Folded Paper Calendar", "category": "stationery", "price_minor": 1290}
+        {"item_id": "C8204-A", "name": "Folded Paper Calendar", "names": {"fr": "Calendrier en papier plié", "ja": "折りたたみ式の紙カレンダー"}, "category": "stationery", "price_minor": 1290}
       ]
     }
   ]
