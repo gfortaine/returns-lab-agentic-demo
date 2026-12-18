@@ -10,6 +10,14 @@ Every spoken turn requires live, billable generation. There is no offline chat m
 
 Try “My polo pinches at the shoulders. How much time is left?”, then “And the sweater?” and “I’ll send it back”. Try describing an unusual fit, answering a clarification, or choosing the illustrated items. Switch language mid-return: controls and facts change, not the words already spoken. Enter sends, Shift+Enter adds a line and IME composition does not submit.
 
+## Lou’s conversation thread
+
+Each spoken turn has one customer message and one Lou bubble. The bubble shows progress, then the validated plain-text answer or an inline error. Retry reuses that exchange. Scroll up to pause following, or choose **Latest message** to return. Policy details and the review or receipt are separate from Lou’s words.
+
+The React and CSS implementation draws on [assistant-ui’s thread patterns](https://github.com/assistant-ui/assistant-ui/blob/main/apps/docs/content/docs/primitives/thread.mdx) for roles, viewport, composer and jump control, and [AI Elements’ message reference](https://github.com/vercel/ai-elements/blob/main/skills/ai-elements/references/message.md) for message content and accessible actions. Neither library is required.
+
+With Playwright and Chromium already available, run `node tests/chat_browser.cjs` after building. This optional check serves the local bundle and intercepts all requests in the browser, including delayed synthetic responses and failures. It needs neither a running server nor Vertex access.
+
 ## One agent, one turn
 
 [`lou_orchestrator`](lou_orchestrator/) follows the [ADK Python LLM agent example](https://github.com/google/adk-docs/blob/main/examples/python/snippets/agents/llm-agent/capital_agent.py) and [runtime](https://adk.dev/runtime/): one `LlmAgent`, a fresh `InMemorySessionService` session and one `Runner.run_async` invocation. The agent uses ADK's Gemini adapter with an explicit ADC Vertex client (`gemini-3.8-flash`, `eu`, `https://aiplatform.eu.rep.googleapis.com`, API v1). Unlike [manual Gen AI SDK generation](https://github.com/googleapis/python-genai/blob/main/README.md), ADK drives inference and emits the final event. The client configures transport; application code does not run a model/tool loop.

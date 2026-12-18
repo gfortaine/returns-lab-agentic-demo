@@ -243,6 +243,24 @@ class ConversationTests(unittest.TestCase):
         self.chat("How long for my polo?", "window", "sweater", status=503)
         self.chat("How long for my polo?", "window", "polo", status=503, decision="category")
 
+    def test_yes_after_eligible_timing_offers_reasons_without_selecting(self):
+        self.chat("Combien de jours me reste-t-il pour retourner ce polo ?", "window", "polo", lang="fr",
+                  message="Il vous reste {remaining}. Souhaitez-vous le renvoyer ?")
+        question = "Pour quelle raison souhaitez-vous renvoyer ce polo ?"
+        result = self.chat("Oui", "yes", "polo", lang="fr", message=question)
+        view = result["view"]
+        self.assertEqual(result["message"], question)
+        self.assertEqual((result["stage"], view["reply"], view["focus"]["id"]), ("intake", "fit", "N7101-A"))
+        self.assertIn("too_small", {r["key"] for r in view["reasons"]})
+        self.assertNotIn("item", view)
+        self.assertNotIn("reason", view)
+        self.assertEqual(self.rows(), ([], []))
+
+        condition = self.post(action="reason", value="too_small", locale="fr")
+        self.assertEqual(condition["stage"], "condition")
+        self.chat("Et le polo ?", "eligibility", "polo", lang="fr")
+        self.assertEqual(self.chat("Oui", "yes", "polo", lang="fr")["view"]["reply"], "attest")
+
     def test_blocked_item_followup_is_a_question_not_a_selection(self):
         denied = self.chat("香水を返品したいです", "return", "fragrance", lang="ja",
                            message="香水は返品対象外です。")
@@ -256,6 +274,11 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(result["view"]["facts"][0]["remaining"], 3)
         self.chat("ニットは？", "return", "sweater", lang="ja", status=503)
         self.assertIsNone(self.post(action="present")["view"]["item"])
+        offered = self.chat("はい", "yes", "sweater", lang="ja")
+        self.assertEqual((offered["stage"], offered["view"]["item"], offered["view"]["reply"]), ("item", None, "fit"))
+        self.assertEqual(offered["view"]["focus"]["id"], "C8201-B")
+        self.chat("香水は？", "eligibility", "fragrance", lang="ja")
+        self.assertNotIn("reasons", self.chat("はい", "yes", "fragrance", lang="ja")["view"])
 
     def test_inferred_fit_requires_a_precise_question_and_latest_assent(self):
         query = "Quand je tends les bras, mes mains disparaissent dans les manches de ce polo."

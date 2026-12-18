@@ -193,7 +193,7 @@ def _guard(s, answer, packet):
             raise InvalidAnswer()
 
 
-def _apply(agent, s, answer, body, lang):
+def _apply(agent, s, answer, body, lang, facts):
     intent = answer.intent
     focus = None if answer.focus == "none" else answer.focus
     reason = None if answer.reason == "none" else answer.reason
@@ -248,7 +248,11 @@ def _apply(agent, s, answer, body, lang):
         if s.stage == "reason" and reason:
             step(None, message=REASONS[reason][lang])
     elif intent in {"yes", "no", "assent"}:
-        if previous.reply == "suggest" and intent == "no":
+        if (intent == "yes" and s.stage in {"intake", "item"} and not s.item_id
+                and previous.reply in {"window", "eligibility"} and previous.focus
+                and facts[previous.focus]["decision"] == "eligible"):
+            s.dialog = Dialog(previous.focus, reply="fit")
+        elif previous.reply == "suggest" and intent == "no":
             s.dialog = Dialog(previous.focus, reply="fit")
         elif previous.reply == "which" or (active and previous.focus != active):
             s.dialog = Dialog(reply="which")
@@ -323,7 +327,7 @@ def turn(agent, body, trace, inference_limit):
             except (TimeoutError, Unavailable, InvalidAnswer):
                 inference_limit.backoff()
                 raise
-            _apply(agent, s, answer, body, lang)
+            _apply(agent, s, answer, body, lang, facts)
         result = _presentation(agent, s, lang, facts)
         if action not in TRANSACTIONS:
             result.update(message=answer.message, turn_id=trace.turn_id, intake_source="vertex_gemini")
