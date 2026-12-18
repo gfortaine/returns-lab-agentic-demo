@@ -5,6 +5,7 @@
     "build": "esbuild frontend/src.tsx --bundle --minify --outfile=frontend/app.js"
   },
   "dependencies": {
+    "@assistant-ui/react": "0.15.41",
     "react": "19.3.0",
     "react-dom": "19.3.0"
   },

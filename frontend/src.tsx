@@ -1,5 +1,9 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import {
+  AssistantRuntimeProvider, ComposerPrimitive, MessagePrimitive, ThreadPrimitive,
+  useExternalStoreRuntime, type ThreadMessageLike,
+} from "@assistant-ui/react";
 import { copy, type Locale } from "./copy";
 import { Studio, type Look } from "./Studio";
 
@@ -38,6 +42,14 @@ type Turn = { id: number; text: string; locale: Locale };
 type Answered = Turn & { message: string; result: Result };
 type Failure = "invalid" | "expiredSession" | "limited" | "unavailable" | "error" | "confirmationError";
 type Retry = { request: Choice; text: string; language: Locale; typed: boolean };
+type Line = { turn: number; role: "user" | "assistant"; text: string; failed?: boolean };
+
+function convertMessage({ turn, role, text, failed }: Line): ThreadMessageLike {
+  return {
+    id: `${role}-${turn}`, role, content: text,
+    status: failed ? { type: "incomplete", reason: "error" } : undefined,
+  };
+}
 
 const scenarios = [
   { key: "eligible", order: "LAB-NORTH-7101", look: "polo" },
@@ -67,27 +79,28 @@ function ReturnFacts({ result }: { result: Result }) {
   const tr = copy[locale];
   const facts = view.facts ?? [];
   const condition = stage === "condition" && (!view.reply || view.reply === "attest");
-  if (!facts.length && !condition && !view.condition_failed) return null;
+  if (condition || view.condition_failed) return <div className="facts" lang={locale} data-testid="return-facts">
+    {condition && <p><strong>{tr.reasonLabel}</strong> · {view.reason}</p>}
+    {view.condition_failed && <strong>{tr.conditionFailed}</strong>}
+    <p>{tr.required}</p>
+  </div>;
+  if (!facts.length) return null;
   const single = facts.length === 1 ? facts[0] : undefined;
   const windows = [...new Set(facts.filter(f => f.deadline).map(f => f.days))];
   const date = (iso: string) => new Date(iso).toLocaleDateString(locale, { dateStyle: "long", timeZone: "UTC" });
-  return <div className="facts" lang={locale} data-testid="return-facts">
-    {single ? <>
-      <div className="fact-title"><strong>{single.name}</strong>
+  return <details className="facts" lang={locale} data-testid="return-facts">
+    <summary>
+      {single ? <span className="fact-title">
+        <strong>{single.name}</strong>
         <span data-decision={single.decision}>{tr.decisions[single.decision]}</span>
-      </div>
-      {single.deadline && <p>{tr.deadline} <time dateTime={single.deadline}>{date(single.deadline)}</time></p>}
-    </> : facts.length > 0 && <>
-      <strong>{tr.windows(windows.map(tr.days))}</strong>
-      {facts.filter(f => f.decision === "category").map(f =>
-        <p key={f.name}>{f.name} · {tr.decisions.category}</p>)}
-    </>}
-    {condition && <p><strong>{tr.reasonLabel}</strong> · {view.reason}</p>}
-    {view.condition_failed && <strong>{tr.conditionFailed}</strong>}
-    {(condition || view.condition_failed || single?.decision === "eligible" || facts.length > 1) &&
-      <p>{tr.required}</p>}
-    {facts.some(f => f.delivery) && <details>
-      <summary>{!single ? tr.byItem : single.deadline ? tr.calculation : tr.orderDetails}</summary>
+      </span> : <strong>{tr.windows(windows.map(tr.days))}</strong>}
+      <span className="fact-line">
+        {single?.deadline && <span>{tr.deadline} <time dateTime={single.deadline}>{date(single.deadline)}</time></span>}
+        <span className="disclosure">{single ? tr.details : tr.byItem}<Icon name="down"/></span>
+      </span>
+    </summary>
+    <div className="fine-print">
+      {(!single || single.decision === "eligible") && <p>{tr.required}</p>}
       {facts.map(f => <div className="dates" key={f.name}>
         {!single && <strong>{f.name} · {tr.decisions[f.decision]}</strong>}
         {f.delivery && <p>{tr.delivery} · {date(f.delivery)}</p>}
@@ -95,8 +108,8 @@ function ReturnFacts({ result }: { result: Result }) {
         {!single && f.deadline && <p>{tr.deadline} {date(f.deadline)}</p>}
         {f.remaining !== null && <p>{tr.remaining(f.remaining, date(f.today))}</p>}
       </div>)}
-    </details>}
-  </div>;
+    </div>
+  </details>;
 }
 
 function Summary({ result, latest }: { result: Result; latest: boolean }) {
@@ -121,7 +134,15 @@ function Summary({ result, latest }: { result: Result; latest: boolean }) {
   </section>;
 }
 
-const Exchange = React.memo(function Exchange({ turn, latest, error, retry }: {
+function Verdict({ text, locale }: { text: string; locale: Locale }) {
+  const first = typeof Intl.Segmenter === "function"
+    ? new Intl.Segmenter(locale, { granularity: "sentence" }).segment(text).containing(0)?.segment
+    : undefined;
+  const rest = first && text.slice(first.length);
+  return <><strong>{first ?? text}</strong>{rest && <span className="next-step">{rest}</span>}</>;
+}
+
+const LouMessage = React.memo(function LouMessage({ turn, latest, error, retry }: {
   turn: Turn | Answered; latest: boolean; error: Failure | null; retry?: () => void;
 }) {
   const tr = copy[turn.locale];
@@ -130,15 +151,14 @@ const Exchange = React.memo(function Exchange({ turn, latest, error, retry }: {
   const state = answer ? "accepted" : error ? "error" : "pending";
   const summary = result && (!result.view.reply || result.view.reply === "confirm") &&
     (result.stage === "done" || (latest && result.stage === "review"));
-  return <div className="turn" data-testid="turn" data-turn={turn.id} data-state={state} lang={turn.locale}>
-    {turn.text && <p className="sent" data-role="customer">
-      <span className="visually-hidden">{tr.you}: </span>{turn.text}
-    </p>}
+  return <MessagePrimitive.Root className="turn" data-testid="turn" data-turn={turn.id} data-state={state} lang={turn.locale}>
     <div className="response" data-testid={latest && result?.view.notice ? "stage-notice" : undefined}>
       <div className={`answer${error ? " notice" : ""}`} data-role="assistant" data-state={state} data-testid="answer">
-        <span className="signature">{tr.name}</span>
+        <span className="signature"><Icon name="hanger"/>{tr.name}</span>
         {answer ? <h2 data-testid={latest && !(summary && result?.stage === "done") ? "stage-heading" : undefined}>
-          {answer.message}
+          <MessagePrimitive.Parts>{({ part }) =>
+            part.type === "text" && <Verdict text={part.text} locale={turn.locale}/>
+          }</MessagePrimitive.Parts>
         </h2> : error ? <>
           <p>{tr[error]}</p>
           {retry && <button type="button" className="restart" data-testid="retry-turn" onClick={retry}>{tr.retry}</button>}
@@ -147,25 +167,41 @@ const Exchange = React.memo(function Exchange({ turn, latest, error, retry }: {
         </p>}
       </div>
       {result && <>
+        <ReturnFacts result={result}/>
         {result.stage === "item" && !result.view.reply && result.view.order &&
           <p className="order" lang={result.locale}>{copy[result.locale].order} <bdi>{result.view.order}</bdi></p>}
-        <ReturnFacts result={result}/>
         {result.view.notice === "stale" && <p className="notice" lang={result.locale}>{copy[result.locale].stale}</p>}
         {summary && <Summary result={result} latest={latest}/>}
       </>}
     </div>
-  </div>;
+  </MessagePrimitive.Root>;
 });
 
-function Thread({ locale, children, active }: { locale: Locale; children: React.ReactNode; active: boolean }) {
+function CustomerMessage({ turn }: { turn: Turn }) {
+  if (!turn.text) return null;
+  return <MessagePrimitive.Root className="sent" data-role="customer" data-turn={turn.id} lang={turn.locale}>
+    <span className="visually-hidden">{copy[turn.locale].you}: </span>
+    <MessagePrimitive.Parts>{({ part }) => part.type === "text" && part.text}</MessagePrimitive.Parts>
+  </MessagePrimitive.Root>;
+}
+
+function Thread({ locale, children, active, pending }: {
+  locale: Locale; children: React.ReactNode; active: boolean; pending: boolean;
+}) {
   const viewport = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const following = useRef(true);
+  const lastTop = useRef(0);
   const [away, setAway] = useState(false);
   const tr = copy[locale];
 
-  function track(node: HTMLDivElement) {
-    following.current = node.scrollHeight - node.clientHeight - node.scrollTop <= 32;
+  function track(node: HTMLDivElement, positioned = false) {
+    const end = Math.max(0, node.scrollHeight - node.clientHeight);
+    const top = Math.max(0, Math.min(node.scrollTop, end));
+    // A delayed scroll event can see a taller answer or a browser-clamped offset.
+    const movedUp = top < Math.min(lastTop.current, end) - 1;
+    lastTop.current = top;
+    if (positioned || movedUp || end - top <= 1) following.current = end - top <= 1;
     setAway(!following.current);
   }
 
@@ -173,46 +209,62 @@ function Thread({ locale, children, active }: { locale: Locale; children: React.
     const node = viewport.current!;
     const list = content.current!;
     const visual = window.visualViewport;
-    function fit() {
-      if (visual) node.style.setProperty("--viewport", `${visual.height}px`);
-      const latest = list.querySelector<HTMLElement>(".turn:last-child");
-      const response = latest?.querySelector<HTMLElement>(".response");
-      node.style.setProperty("--turn-size", `${latest?.offsetHeight ?? 0}px`);
-      node.style.setProperty("--answer-size", `${response?.offsetHeight ?? 0}px`);
-      if (following.current) node.scrollTop = node.scrollHeight;
-      else track(node);
+    if (pending) following.current = true;
+    lastTop.current = Math.min(lastTop.current, node.scrollHeight - node.clientHeight);
+    let frame: number | undefined;
+    // Resize the viewport outside the observer cycle shared with assistant-ui.
+    function scheduleFit() {
+      if (frame === undefined) frame = requestAnimationFrame(fit);
     }
-    fit();
-    const observer = new ResizeObserver(fit);
+    function fit() {
+      frame = undefined;
+      if (following.current) track(node);
+      if (visual) node.style.setProperty("--viewport", `${visual.height}px`);
+      const reply = list.querySelector<HTMLElement>(".turn:last-child");
+      const previous = reply?.previousElementSibling;
+      const start = previous instanceof HTMLElement && previous.matches(".sent") ? previous : reply;
+      node.style.setProperty("--turn-size", `${start ? list.offsetHeight - start.offsetTop : 0}px`);
+      node.style.setProperty("--answer-size", `${reply?.offsetHeight ?? 0}px`);
+      if (following.current && reply) {
+        // Never scroll past the first line of a reply taller than the viewport.
+        node.scrollTop = Math.min(reply.offsetTop, node.scrollHeight - node.clientHeight);
+      }
+      track(node, true);
+    }
+    scheduleFit();
+    const observer = new ResizeObserver(scheduleFit);
     observer.observe(list);
-    window.addEventListener("resize", fit);
-    visual?.addEventListener("resize", fit);
+    window.addEventListener("resize", scheduleFit);
+    visual?.addEventListener("resize", scheduleFit);
     return () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
       observer.disconnect();
-      window.removeEventListener("resize", fit);
-      visual?.removeEventListener("resize", fit);
+      window.removeEventListener("resize", scheduleFit);
+      visual?.removeEventListener("resize", scheduleFit);
     };
-  }, []);
+  }, [pending]);
 
   return <div className="thread-shell">
-    <div className="exchange" ref={viewport} role="log" aria-label={tr.thread} aria-live="off"
+    <ThreadPrimitive.Viewport className="exchange" ref={viewport} role="log" aria-label={tr.thread} aria-live="off"
+      autoScroll={false} scrollToBottomOnRunStart={false} scrollToBottomOnInitialize={false}
+      scrollToBottomOnThreadSwitch={false}
       onClickCapture={event => {
         // Keep the disclosure the reader just opened in view as its details expand.
-        if (event.target instanceof HTMLElement && event.target.closest("summary")) following.current = false;
+        if (event.target instanceof Element && event.target.closest("summary")) following.current = false;
       }}
       onScroll={event => track(event.currentTarget)} tabIndex={active ? 0 : undefined} data-testid="thread">
       <div className="transcript" ref={content}>
-        <div className="answer welcome">
-          <p>{tr.hello}</p>
-          <h2 data-testid={!active ? "stage-heading" : undefined}>{tr.intake}</h2>
-        </div>
+        {!active && <div className="answer welcome">
+          <p><Icon name="hanger"/>{tr.hello}</p>
+          <h2 data-testid="stage-heading">{tr.intake}</h2>
+        </div>}
         {children}
       </div>
-    </div>
+    </ThreadPrimitive.Viewport>
     {away && <button className="jump" data-testid="jump-latest" type="button" onClick={() => {
       const node = viewport.current!;
       node.scrollTop = node.scrollHeight;
-      track(node);
+      track(node, true);
       node.focus({ preventScroll: true });
     }}><Icon name="down"/>{tr.latest}</button>}
   </div>;
@@ -223,7 +275,6 @@ function Concierge() {
   const [turns, setTurns] = useState<Answered[]>([]);
   const [outgoing, setOutgoing] = useState<Turn | null>(null);
   const sequence = useRef(0);
-  const [draft, setDraft] = useState("");
   const [sending, setSending] = useState<string | null>(null);
   const [error, setError] = useState<Failure | null>(null);
   const [retry, setRetry] = useState<Retry | null>(null);
@@ -232,36 +283,47 @@ function Concierge() {
   const composing = useRef(false);
   const field = useRef<HTMLTextAreaElement>(null);
   const tr = copy[locale];
-  const exchanges = outgoing ? [...turns, outgoing] : turns;
+  const exchanges = useMemo<(Turn | Answered)[]>(() => outgoing ? [...turns, outgoing] : turns, [turns, outgoing]);
   const result = turns.at(-1)?.result;
   const view = result?.view;
   const stage = view?.notice === "canceled" && !view.reply ? "canceled" : result?.stage ?? "intake";
   const pending = sending !== null;
   const expired = error === "expiredSession";
   const disabled = pending || expired;
+  // Project just the two text roles per exchange. Sessions, quotes and views stay outside the runtime.
+  const messages = useMemo(() => exchanges.flatMap<Line>(turn => [
+    { turn: turn.id, role: "user", text: turn.text },
+    { turn: turn.id, role: "assistant", text: "message" in turn ? turn.message : "", failed: turn === outgoing && !!error },
+  ]), [exchanges, outgoing, error]);
+  const runtime = useExternalStoreRuntime<Line>({
+    messages, convertMessage, isRunning: pending && !!outgoing, isSendDisabled: disabled,
+    onNew: async ({ content }) => {
+      const part = content[0];
+      if (part?.type !== "text" || content.length !== 1) {
+        setError("invalid");
+        setAnnouncement(tr.invalid);
+        return;
+      }
+      const text = part.text.trim();
+      if (text) await send({ action: "chat", message: text }, text, locale, part.text);
+    },
+  });
 
   useEffect(() => {
     document.documentElement.lang = locale;
     document.title = `${tr.title} | Returns Lab`;
   }, [locale, tr.title]);
 
-  useLayoutEffect(() => {
-    const input = field.current;
-    if (!input) return;
-    input.style.height = "auto";
-    input.style.height = `${input.scrollHeight}px`;
-  }, [draft, locale, Boolean(result)]);
-
-  async function send(request: Choice, text: string, language = locale, typed = false) {
+  async function send(request: Choice, text: string, language = locale, draft?: string): Promise<void> {
     if (guard.current || expired) return;
     guard.current = true;
     if (document.activeElement?.matches("button:focus-visible")) field.current?.focus({ preventScroll: true });
     const speech = !["present", "confirm", "reset"].includes(request.action);
+    const typed = draft !== undefined;
     const sameAttempt = retry && retry.typed === typed && retry.text === text &&
       retry.request.action === request.action && retry.request.value === request.value;
     const turn = speech ? { id: outgoing && sameAttempt ? outgoing.id : ++sequence.current, text, locale: language } : null;
     setOutgoing(turn);
-    if (typed) setDraft("");
     setSending(request.action);
     setAnnouncement(speech ? tr.loading : request.action === "confirm" ? tr.confirming : "");
     setError(null);
@@ -269,7 +331,7 @@ function Concierge() {
     const session = result?.session;
 
     function fail(code: Failure) {
-      if (typed) setDraft(draft);
+      if (draft !== undefined) runtime.thread.composer.setText(draft);
       setError(code);
       setAnnouncement(tr[code]);
       if (code === "invalid" || code === "expiredSession") {
@@ -324,7 +386,10 @@ function Concierge() {
     }
   }
 
-  const retryLast = retry ? () => void send(retry.request, retry.text, retry.language, retry.typed) : undefined;
+  const retryLast = retry ? () => {
+    if (retry.typed) runtime.thread.composer.send();
+    else void send(retry.request, retry.text, retry.language);
+  } : undefined;
 
   function dismissFailure() {
     setOutgoing(null);
@@ -346,7 +411,7 @@ function Concierge() {
   function clearConversation() {
     dismissFailure();
     setTurns([]);
-    setDraft("");
+    runtime.thread.composer.setText("");
     field.current?.focus({ preventScroll: true });
   }
 
@@ -380,6 +445,39 @@ function Concierge() {
     </button>;
   }
 
+  function guardSubmit(event: React.SyntheticEvent) {
+    if (disabled || composing.current || guard.current || !field.current?.value.trim()) event.preventDefault();
+  }
+
+  const deferActions = !inProgress && (stopped || (view?.facts?.length === 1 && view.facts[0].decision !== "eligible"));
+  const actions = result && !expired && !(outgoing && pending) &&
+    <div className="replies" role="group" aria-label={tr.suggestions}>
+      {info && !workflow && inProgress && reply("resume-return", tr.resume, { action: "resume" })}
+      {Object.entries(view?.targets ?? {}).map(([id, name]) =>
+        reply(`choose-${id}`, name, { action: "item", value: id }, looks[id]))}
+      {info && !inProgress && !fit && view?.can_prepare &&
+        reply("prepare-return", tr.prepare, { action: "chat", message: tr.prepare })}
+      {choosing && available.map(item => reply(`select-item-${item.id}`, items.length === 1 ? tr.select : item.name,
+        { action: "item", value: item.id }, looks[item.id]))}
+      {((!info && stage === "reason") || fit) && view?.reasons?.slice().sort((a, b) =>
+        Number(b.key === view.suggestion) - Number(a.key === view.suggestion)).map(reason =>
+        reply(`reason-${reason.key}`, reason.label, { action: "reason", value: reason.key }))}
+      {workflow && stage === "condition" && <>
+        {reply("condition-yes", tr.yes, { action: "condition_ok" })}
+        {reply("condition-no", tr.no, { action: "condition_no" })}
+      </>}
+      {workflow && stage === "review" && confirm && retry?.request.action !== "confirm" &&
+        reply("confirm-return", sending === "confirm" ? tr.confirming : tr.confirm, confirm, undefined, true)}
+      {!choosing && selected?.id === "C8201-A" && !view?.targets &&
+        reply("ask-sweater", tr.sibling, { action: "chat", message: tr.sibling })}
+      {(inProgress || (choosing && stopped)) && <div className="secondary">
+        <button type="button" data-testid="change-item" disabled={disabled}
+          onClick={() => void send({ action: "change" }, stopped ? tr.recheck : tr.change)}>{stopped ? tr.recheck : tr.change}</button>
+        {inProgress && <button type="button" data-testid="cancel-return" disabled={disabled}
+          onClick={() => void send({ action: "cancel" }, tr.cancel)}>{tr.cancel}</button>}
+      </div>}
+    </div>;
+
   return <div className="site">
     <header className="masthead">
       <div className="brand"><p className="wordmark">Returns Lab</p><p className="demo">{tr.demo}</p></div>
@@ -411,74 +509,52 @@ function Concierge() {
           </div>)}
         </figcaption>
       </figure>
-      <Thread locale={locale} active={exchanges.length > 0}>
-        {exchanges.map(turn => <Exchange key={turn.id} turn={turn}
-          latest={turn === turns.at(-1)} error={turn === outgoing ? error : null}
-          retry={turn === outgoing ? retryLast : undefined}/>)}
-      </Thread>
-      <form className="composer" onSubmit={event => {
-        event.preventDefault();
-        const text = draft.trim();
-        if (!disabled && !composing.current && text) void send({ action: "chat", message: text }, text, locale, true);
-      }}>
-        {!outgoing && error && <div className="notice">{tr[error]}
-          {retryLast && <button type="button" className="restart" data-testid="retry-turn"
-            onClick={retryLast}>{retry?.request.action === "confirm" ? tr.retryConfirm : tr.retry}</button>}
-        </div>}
-        <div className="field">
-          <textarea ref={field} rows={1} maxLength={240} data-testid="chat-input"
-            aria-label={tr.composer} aria-describedby="privacy" placeholder={result ? tr.write : tr.hint}
-            enterKeyHint="send" autoComplete="off" spellCheck={false} readOnly={disabled}
-            value={draft} onChange={event => {
-              setDraft(event.currentTarget.value);
-              if (error) dismissFailure();
-            }}
-            onCompositionStart={() => { composing.current = true; }}
-            onCompositionEnd={() => { composing.current = false; }}
-            onKeyDown={event => {
-              if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing ||
-                  composing.current || event.nativeEvent.keyCode === 229) return;
-              event.preventDefault();
-              event.currentTarget.form?.requestSubmit();
-            }}/>
-          <button type="submit" className="submit" data-testid="chat-send" aria-label={tr.send}
-            disabled={disabled || !draft.trim()} onMouseDown={event => event.preventDefault()}>
-            <Icon name="send"/>
-          </button>
-        </div>
-        <p id="privacy">{tr.privacy}</p>
-        <div className="visually-hidden" role="status" aria-atomic="true">{announcement}</div>
-      </form>
-      <div className="replies" role="group" aria-label={tr.suggestions} aria-busy={pending}>
-        {info && !workflow && inProgress && reply("resume-return", tr.resume, { action: "resume" })}
-        {Object.entries(view?.targets ?? {}).map(([id, name]) =>
-          reply(`choose-${id}`, name, { action: "item", value: id }, looks[id]))}
-        {info && !inProgress && !fit && view?.can_prepare &&
-          reply("prepare-return", tr.prepare, { action: "chat", message: tr.prepare })}
-        {choosing && available.map(item => reply(`select-item-${item.id}`, items.length === 1 ? tr.select : item.name,
-          { action: "item", value: item.id }, looks[item.id]))}
-        {((!info && stage === "reason") || fit) && view?.reasons?.slice().sort((a, b) =>
-          Number(b.key === view.suggestion) - Number(a.key === view.suggestion)).map(reason =>
-          reply(`reason-${reason.key}`, reason.label, { action: "reason", value: reason.key }))}
-        {workflow && stage === "condition" && <>
-          {reply("condition-yes", tr.yes, { action: "condition_ok" })}
-          {reply("condition-no", tr.no, { action: "condition_no" })}
-        </>}
-        {workflow && stage === "review" && confirm && retry?.request.action !== "confirm" &&
-          reply("confirm-return", sending === "confirm" ? tr.confirming : tr.confirm, confirm, undefined, true)}
-        {!choosing && selected?.id === "C8201-A" && !view?.targets &&
-          reply("ask-sweater", tr.sibling, { action: "chat", message: tr.sibling })}
-        {showExamples && <>
-          {scenarios.map(({ key, order, look }) => reply(`start-${key}`, tr[key], { action: "example", value: order }, look))}
-          {info !== "conditions" && reply("return-conditions", tr.helpQuestion, { action: "chat", message: tr.helpQuestion })}
-        </>}
-        {(inProgress || (choosing && stopped)) && <div className="secondary">
-          <button type="button" data-testid="change-item" disabled={disabled}
-            onClick={() => void send({ action: "change" }, stopped ? tr.recheck : tr.change)}>{stopped ? tr.recheck : tr.change}</button>
-          {inProgress && <button type="button" data-testid="cancel-return" disabled={disabled}
-            onClick={() => void send({ action: "cancel" }, tr.cancel)}>{tr.cancel}</button>}
-        </div>}
-      </div>
+      <AssistantRuntimeProvider runtime={runtime}>
+        <ThreadPrimitive.Root className="conversation">
+          <Thread locale={locale} active={exchanges.length > 0} pending={pending && !!outgoing}>
+            <ThreadPrimitive.Messages>{({ message }) => {
+              const turn = exchanges[Math.floor(message.index / 2)];
+              if (!turn) return null;
+              if (message.role === "user") return <CustomerMessage turn={turn}/>;
+              return <LouMessage turn={turn} latest={turn === turns.at(-1)}
+                error={turn === outgoing ? error : null} retry={turn === outgoing ? retryLast : undefined}/>;
+            }}</ThreadPrimitive.Messages>
+          </Thread>
+          {!deferActions && actions}
+          <ComposerPrimitive.Root className="composer" onSubmit={guardSubmit}>
+            {!outgoing && error && <div className="notice">{tr[error]}
+              {retryLast && <button type="button" className="restart" data-testid="retry-turn"
+                onClick={retryLast}>{retry?.request.action === "confirm" ? tr.retryConfirm : tr.retry}</button>}
+            </div>}
+            <div className="field">
+              <ComposerPrimitive.Input ref={field} rows={1} maxRows={4} maxLength={240} data-testid="chat-input"
+                aria-label={tr.composer} aria-describedby="privacy" placeholder={result ? tr.write : tr.hint}
+                enterKeyHint="send" autoComplete="off" spellCheck={false} readOnly={disabled}
+                submitMode="none" autoFocus={false} addAttachmentOnPaste={false} cancelOnEscape={false}
+                onChange={() => { if (error) dismissFailure(); }}
+                onCompositionStart={() => { composing.current = true; }}
+                onCompositionEnd={() => { composing.current = false; }}
+                onKeyDown={event => {
+                  if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing ||
+                      composing.current || event.nativeEvent.keyCode === 229) return;
+                  event.preventDefault();
+                  event.currentTarget.form?.requestSubmit();
+                }}/>
+              <ComposerPrimitive.Send type="button" className="submit" data-testid="chat-send" aria-label={tr.send}
+                disabled={disabled} onMouseDown={event => event.preventDefault()} onClick={guardSubmit}>
+                <Icon name="send"/>
+              </ComposerPrimitive.Send>
+            </div>
+            <p id="privacy">{tr.privacy}</p>
+            <div className="visually-hidden" role="status" aria-atomic="true">{announcement}</div>
+          </ComposerPrimitive.Root>
+          {deferActions && actions}
+          {showExamples && !outgoing && !expired && <div className="replies examples" role="group" aria-label={tr.suggestions}>
+            {scenarios.map(({ key, order, look }) => reply(`start-${key}`, tr[key], { action: "example", value: order }, look))}
+            {info !== "conditions" && reply("return-conditions", tr.helpQuestion, { action: "chat", message: tr.helpQuestion })}
+          </div>}
+        </ThreadPrimitive.Root>
+      </AssistantRuntimeProvider>
     </main>
     <footer>
       <p>{tr.disclaimer}</p>

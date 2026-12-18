@@ -1,5 +1,7 @@
 """HTTP demo (loopback by default), runnable with Python 3.11+."""
 from argparse import ArgumentParser, ArgumentTypeError
+from functools import lru_cache
+import gzip
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -42,6 +44,21 @@ _public_chat_limit = _ChatRateLimit()
 _inference_limit = _ChatRateLimit(burst=10, per_minute=12)
 
 
+def _accepts_gzip(headers):
+    for value in headers.get_all("Accept-Encoding", []):
+        for coding in value.split(","):
+            match = re.fullmatch(r"gzip(?:\s*;\s*q\s*=\s*(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?",
+                                 coding.strip(), re.I | re.ASCII)
+            if match:
+                return match[1] is None or float(match[1]) > 0
+    return False
+
+
+@lru_cache(maxsize=2)
+def _gzip_asset(content):
+    return gzip.compress(content, compresslevel=6, mtime=0)
+
+
 def https_origin(value):
     match = re.fullmatch(r"https://[a-z0-9-]+(?:\.[a-z0-9-]+)*(?::([1-9][0-9]{0,4}))?", value)
     if not match or (match[1] and (int(match[1]) > 65535 or match[1] == "443")):
@@ -64,11 +81,17 @@ def make_handler(agent, *, extra_origins=(), public_preview=False):
         def log_message(self, fmt, *args):
             pass
 
-        def send(self, response, status=200, media="application/json; charset=utf-8", *, retry_after=None):
+        def send(self, response, status=200, media="application/json; charset=utf-8", *,
+                 retry_after=None, compressible=False):
             if not isinstance(response, bytes):
                 response = json.dumps(response,ensure_ascii=False).encode()
             self.send_response(status)
             self.send_header("Content-Type",media)
+            if compressible:
+                self.send_header("Vary", "Accept-Encoding")
+                if _accepts_gzip(self.headers):
+                    response = _gzip_asset(response)
+                    self.send_header("Content-Encoding", "gzip")
             self.send_header("Content-Length",str(len(response)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
@@ -99,7 +122,7 @@ def make_handler(agent, *, extra_origins=(), public_preview=False):
             if not path.exists():
                 self.send({"error":"Run npm ci && npm run build first."},503)
                 return
-            self.send(path.read_bytes(),media=media+"; charset=utf-8")
+            self.send(path.read_bytes(), media=media+"; charset=utf-8", compressible=name in {"app.js", "style.css"})
 
         do_HEAD = do_GET
 

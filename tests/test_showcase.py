@@ -1,4 +1,6 @@
 from contextlib import closing, redirect_stdout
+import gzip
+from http.client import parse_headers
 from io import BytesIO, StringIO
 import json
 from pathlib import Path
@@ -295,6 +297,46 @@ class FixtureTests(unittest.TestCase):
 
 
 class GuardTests(unittest.TestCase):
+    def test_static_gzip_negotiation(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(server, "ROOT", root))
+        frontend = root / "frontend"
+        frontend.mkdir()
+        handler = server.make_handler(object())
+
+        def request(path, encoding=None, method="GET"):
+            accept = f"Accept-Encoding: {encoding}\r\n" if encoding else ""
+            incoming = BytesIO(f"{method} /{path} HTTP/1.1\r\nHost: localhost\r\n{accept}\r\n".encode())
+            outgoing = bytearray()
+            socket = SimpleNamespace(makefile=lambda *_: incoming, sendall=outgoing.extend)
+            handler(socket, ("127.0.0.1", 1), SimpleNamespace(server_port=8791))
+            stream = BytesIO(outgoing)
+            self.assertIn(b" 200 ", stream.readline())
+            return parse_headers(stream), stream.read()
+
+        for name in ("app.js", "style.css"):
+            asset = frontend / name
+            content = b"/* synthetic bundle */\n" * 60
+            asset.write_bytes(content)
+            headers, body = request(name, "br, GZip; Q=0.5")
+            self.assertEqual(headers["Vary"], "Accept-Encoding")
+            self.assertEqual(headers["Content-Encoding"], "gzip")
+            self.assertEqual(int(headers["Content-Length"]), len(body))
+            self.assertEqual(gzip.decompress(body), content)
+            head, empty = request(name, "gzip", "HEAD")
+            self.assertEqual((head["Content-Encoding"], head["Content-Length"], empty), ("gzip", str(len(body)), b""))
+            for encoding in (None, "gzip;q=0", "x-gzip, gzip;q=0.000", "notgzip"):
+                headers, body = request(name, encoding)
+                self.assertEqual(headers["Vary"], "Accept-Encoding")
+                self.assertNotIn("Content-Encoding", headers)
+                self.assertEqual(body, content)
+            asset.write_bytes(b"/* changed */")
+            self.assertEqual(gzip.decompress(request(name, "gzip")[1]), asset.read_bytes())
+
+        headers, body = request("health", "gzip")
+        self.assertNotIn("Content-Encoding", headers)
+        self.assertEqual(json.loads(body)["status"], "ok")
+
     def test_public_chat_guards(self):
         origin = "https://preview.returns-lab.example"
         self.enterContext(patch.object(server.workflow, "turn", return_value={"session": None}))
