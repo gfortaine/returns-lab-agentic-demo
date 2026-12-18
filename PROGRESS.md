@@ -11,3 +11,12 @@ Final proof of the review punctuation fix, the hosted anonymous check, and publi
 ## Notes
 
 Demo instance state is disposable.
+
+## In progress
+
+- One feature: conversation-first retail UI polish. GitHub Copilot CLI reworked presentation only; policies, synthetic fixtures and Vertex intake remain unchanged.
+- Verified by operator: production baseline screenshots inspected; candidate builds, 21 Python tests pass, and candidate Chromium screenshots and logs inspected. The real Vertex EU intake, FR/EN/JA locale changes, keyboard focus, unavailable branches, explicit confirmation, stable receipt replay, and independent visitor runs passed.
+
+## Release handoff
+
+- Superseding old pending publication note: the deployed baseline is `96cac39`; this candidate awaits hosted visual review before serving default traffic. The demo is independently branded and fictional. Do not add retailer assets or private brief materials.
