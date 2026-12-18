@@ -9,7 +9,7 @@ from returns_agent import Agent, ROOT
 
 ORDER = "LAB-NORTH-7101"
 ITEM = "N7101-A"
-REASON = "Too tall for the shelf"
+REASON = "It’s too small for me."
 
 
 class GuidedScopeTests(unittest.TestCase):

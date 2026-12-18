@@ -19,82 +19,101 @@ ITEM_ID = re.compile(r"\b[NC][0-9]{4}-[A-Z]\b", re.I | re.ASCII)
 EMAIL = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}")
 HUMAN = re.compile(r"\b(?:human agent|real person|conseiller|agent humain)\b|担当者|オペレーター", re.I)
 REASONS = {
-    "en": ("Does not fit my desk.", "Too tall for the shelf"),
-    "fr": ("Cet article ne tient pas sur mon bureau.",),
-    "ja": ("机に収まりません。",),
+    "too_small": {"fr": "C’est trop petit pour moi.", "en": "It’s too small for me.", "ja": "サイズが小さすぎました。"},
+    "too_big": {"fr": "C’est trop grand pour moi.", "en": "It’s too big for me.", "ja": "サイズが大きすぎました。"},
+    "color": {"fr": "La couleur ne me va pas.", "en": "The color doesn’t suit me.", "ja": "色が似合いませんでした。"},
 }
-CANONICAL_REASONS = {reason: reason for reasons in REASONS.values() for reason in reasons}
-CANONICAL_REASONS.update({
-    "Doesn't fit my desk.": REASONS["en"][0],
-    "Doesn’t fit my desk.": REASONS["en"][0],
-})
-SHELF_REASON = {
-    "en": REASONS["en"][1],
+# Keep prior API inputs and their original meanings out of the guided choices.
+LEGACY_FIT = {"en": "Does not fit my desk.", "fr": "Cet article ne tient pas sur mon bureau.", "ja": "机に収まりません。"}
+LEGACY_HEIGHT = {
+    "en": "Too tall for the shelf",
     "fr": "L’article est trop haut pour mon étagère.",
     "ja": "棚に入れるには高さがありすぎます。",
 }
+REASON_LABELS = {text: labels for labels in (*REASONS.values(), LEGACY_FIT) for text in labels.values()}
+REASON_LABELS[LEGACY_HEIGHT["en"]] = LEGACY_HEIGHT
+CANONICAL_REASONS = {text: text for text in REASON_LABELS}
+CANONICAL_REASONS.update({
+    "Doesn't fit my desk.": LEGACY_FIT["en"],
+    "Doesn’t fit my desk.": LEGACY_FIT["en"],
+})
 
 
 def translated_reason(reason, lang):
-    return SHELF_REASON[lang] if reason == REASONS["en"][1] else REASONS[lang][0]
+    return REASON_LABELS[reason][lang]
 
 
 def item_name(item, lang):
     return item.get("names", {}).get(lang, item["name"])
+
+
+def item_variant(item, lang):
+    size = item["size"]
+    if item["category"] == "apparel":
+        size = LANG[lang]["size"].format(size=size)
+    return f'{item["colors"][lang]} · {size}'
+
+
 LANG = {
     "en": {
-        "identity": "To start a return, please enter the order ID and the email used to place the order.",
-        "invalid": "I couldn't verify those details. Please check the order ID and purchase email and try again.",
-        "item": "Which item would you like to return? Select it below or type its item ID.",
-        "reason": "Type one of these fictional return reasons exactly: {reasons}",
-        "condition": "Is the item complete and undamaged, with all components included?",
-        "review": "Review this demo return: {item} from {order} ({market}). Reason: {reason} Confirm to save it, or change or cancel it.",
-        "done": "Demo return saved. Receipt: {rid}. No payment, refund or shipment was made.",
-        "denied": "This item isn't eligible: {why}.",
+        "size": "Size {size}",
+        "identity": "Use the demo order number and its fictional email address. Don’t enter personal details.",
+        "invalid": "I couldn’t find a match. Please check the demo order number and fictional email address.",
+        "item": "Which item would you like to return?",
+        "reason": "Why would you like to return it?\n{reasons}",
+        "condition": "Is the item undamaged and complete, including all accessories?",
+        "review": "Please check your demo return: {item} ({variant}), order {order}. Reason: {reason} Confirm to save it, or change or cancel it.",
+        "done": "Your demo return is confirmed. Reference: {rid}. Nothing will be charged, refunded or shipped.",
+        "denied": "I can’t accept this return: {why}.",
         "already": "A demo return already exists for this item. Nothing new was saved.",
         "stale": "That confirmation no longer applies. Please review the current request; nothing was created.",
         "canceled": "No return was created. You can start again when ready.",
         "handoff": "This demo has no support channel. No one was contacted and no return was created.",
         "status": "the order hasn't been delivered",
-        "window": "it is outside the {days}-day return window",
-        "category": "this category is excluded in {market}",
-        "condition_fail": "the item must be complete and undamaged, with all components",
+        "window": "the {days}-day return window has closed",
+        "chemical": "chemical treatments are excluded in {market}",
+        "fragrance": "fragrances are excluded in {market}",
+        "condition_fail": "the item must be undamaged and include all its parts and accessories",
     },
     "fr": {
-        "identity": "Pour commencer, indiquez le numéro de commande et l’adresse e-mail utilisée à l’achat.",
-        "invalid": "Je n’ai pas pu vérifier ces informations. Vérifiez le numéro de commande et l’e-mail d’achat, puis réessayez.",
-        "item": "Quel article souhaitez-vous retourner ? Choisissez-le ci-dessous ou saisissez sa référence.",
-        "reason": "Saisissez exactement l’un des motifs de retour fictifs suivants : {reasons}",
-        "condition": "L’article est-il complet, intact et accompagné de tous ses composants ?",
-        "review": "Vérifiez ce retour fictif : {item}, commande {order} ({market}). Motif : {reason} Confirmez pour l’enregistrer, ou modifiez-le ou annulez-le.",
-        "done": "Retour fictif enregistré. Reçu : {rid}. Aucun paiement, remboursement ni envoi n’a été effectué.",
-        "denied": "Cet article ne peut pas être retourné : {why}.",
+        "size": "Taille {size}",
+        "identity": "Utilisez le numéro et l’adresse e-mail de la commande fictive, sans saisir de données personnelles.",
+        "invalid": "Je n’ai pas trouvé de correspondance. Vérifiez le numéro et l’adresse e-mail de la commande fictive.",
+        "item": "Quel article souhaitez-vous retourner\u00a0?",
+        "reason": "Pourquoi souhaitez-vous le retourner\u00a0?\n{reasons}",
+        "condition": "L’article est-il intact et complet, avec tous ses accessoires\u00a0?",
+        "review": "Vérifiez votre retour fictif\u00a0: {item} ({variant}), commande {order}. Motif\u00a0: {reason} Vous pouvez confirmer, modifier ou annuler.",
+        "done": "Votre retour fictif est confirmé. Référence\u00a0: {rid}. Aucun paiement, remboursement ni envoi.",
+        "denied": "{why}.",
         "already": "Un retour fictif existe déjà pour cet article. Rien de nouveau n’a été enregistré.",
         "stale": "Cette confirmation n’est plus valable. Vérifiez la demande actuelle ; aucun retour n’a été créé.",
         "canceled": "Aucun retour n’a été créé. Vous pouvez recommencer quand vous le souhaitez.",
         "handoff": "Cette démo ne propose pas de support. Personne n’a été contacté et aucun retour n’a été créé.",
-        "status": "la commande n’a pas été livrée",
-        "window": "le délai de retour de {days} jours est dépassé",
-        "category": "cette catégorie est exclue dans {market}",
-        "condition_fail": "l’article doit être complet, intact et accompagné de tous ses composants",
+        "status": "Votre commande n’a pas encore été livrée",
+        "window": "Le délai de retour de {days} jours est dépassé",
+        "chemical": "Les traitements chimiques ne sont pas repris dans cet exemple",
+        "fragrance": "Les parfums ne sont pas repris dans cet exemple",
+        "condition_fail": "L’article doit être intact et complet, avec tous ses accessoires",
     },
     "ja": {
-        "identity": "返品手続きには、注文番号と購入時のメールアドレスを入力してください。",
-        "invalid": "注文を確認できませんでした。注文番号と購入時のメールアドレスを確認して、再入力してください。",
-        "item": "返品する商品を選ぶか、商品番号を入力してください。",
-        "reason": "次の架空の返品理由をそのまま入力してください：{reasons}",
-        "condition": "商品に破損がなく、部品や付属品がすべてそろっていますか？",
-        "review": "デモの返品内容をご確認ください：{item}、注文番号 {order}（{market}）。理由：{reason}保存するには確定してください。変更やキャンセルもできます。",
-        "done": "デモの返品を保存しました。受付番号：{rid}。支払い、返金、発送は行われていません。",
-        "denied": "この商品は返品できません：{why}。",
+        "size": "{size}サイズ",
+        "identity": "デモ用の注文番号と架空のメールアドレスをお使いください。個人情報は入力しないでください。",
+        "invalid": "注文が見つかりませんでした。デモ用の注文番号とメールアドレスをご確認ください。",
+        "item": "どの商品を返品しますか？",
+        "reason": "返品の理由をお聞かせください。\n{reasons}",
+        "condition": "商品に傷や破損がなく、付属品もすべてそろっていますか？",
+        "review": "デモの返品内容をご確認ください。{item}（{variant}）、注文番号：{order}。理由：{reason}確定、変更、キャンセルができます。",
+        "done": "デモの返品を受け付けました。受付番号：{rid}。支払い・返金・発送は行われません。",
+        "denied": "申し訳ありません。{why}。",
         "already": "この商品のデモ返品は登録済みです。新しい返品は保存されていません。",
         "stale": "この確認は無効です。最新の内容をご確認ください。返品依頼は作成していません。",
         "canceled": "返品依頼は作成されませんでした。いつでも最初からやり直せます。",
         "handoff": "このデモにはサポート窓口がありません。連絡や返品の作成は行われていません。",
         "status": "注文がまだ配達されていません",
-        "window": "{days}日間の返品期限を過ぎています",
-        "category": "{market}では対象外のカテゴリです",
-        "condition_fail": "破損がなく、すべての部品や付属品がそろっている必要があります",
+        "window": "{days}日間の返品受付期間を過ぎています",
+        "chemical": "この例では衣類用の薬剤は返品対象外です",
+        "fragrance": "この例では香水は返品対象外です",
+        "condition_fail": "傷や破損がなく、付属品がすべてそろった商品のみ返品できます",
     },
 }
 
@@ -168,11 +187,12 @@ class Agent:
             order = self.orders[s.verified]
             view.update(order=order["order_id"], market=order["market"],
                         items={i["item_id"]: item_name(i, lang) for i in order["items"]},
+                        variants={i["item_id"]: item_variant(i, lang) for i in order["items"]},
                         item=s.item_id)
         if s.stage == "reason":
             view["reasons"] = [
-                {"key":"desk", "value":REASONS[lang][0], "label":REASONS[lang][0]},
-                {"key":"shelf", "value":REASONS["en"][1], "label":SHELF_REASON[lang]},
+                {"key":key, "value":labels[lang], "label":labels[lang]}
+                for key, labels in REASONS.items()
             ]
         if s.reason:
             view["reason"] = translated_reason(s.reason, lang)
@@ -198,21 +218,21 @@ class Agent:
         def review():
             order = self.orders[s.verified]
             item = next(i for i in order["items"] if i["item_id"] == s.item_id)
-            reason = translated_reason(s.reason, lang) if action == "present" else s.reason
+            reason = translated_reason(s.reason, lang)
             if reason and not reason.endswith((".", "!", "?", "。", "！", "？")):
                 reason += "。" if lang == "ja" else "."
             return say("review", [{"action":"confirm","value":s.token},{"action":"change"},{"action":"cancel"}],
-                       item=item_name(item, lang) if action == "present" else item["name"],
-                       order=order["order_id"], market=order["market"], reason=reason)
+                       item=item_name(item, lang), variant=item_variant(item, lang),
+                       order=order["order_id"], reason=reason)
 
         def items():
             return say("item", [{"action":"item","value":i["item_id"],
-                                 "label":item_name(i, lang) if action == "present" else i["name"]}
+                                 "label":item_name(i, lang)}
                                 for i in self.orders[s.verified]["items"]] + [{"action":"human"}])
 
         def reason_prompt():
             return say("reason", [{"action":"change"},{"action":"cancel"}],
-                       reasons=", ".join(f"“{reason}”" for reason in REASONS[lang]))
+                       reasons="\n".join(f"- {reason[lang]}" for reason in REASONS.values()))
 
         def condition():
             return say("condition", [{"action":"condition_ok"},{"action":"condition_no"},
@@ -229,7 +249,7 @@ class Agent:
         def show_notice(key, choices, why):
             if why:
                 market = self.orders[s.verified]["market"]
-                return say(key, choices, why=LANG[lang][why].format(days=MARKETS[market][0], market=market))
+                return say(key, choices, why=self.policy_message(why, market, lang))
             return say(key, choices)
 
         def handoff():
@@ -367,7 +387,12 @@ class Agent:
     def policy(self, order, item, locale):
         market = order["market"]
         why = self.policy_reason(order, item)
-        return LANG[locale][why].format(days=MARKETS[market][0], market=market) if why else None
+        return self.policy_message(why, market, locale) if why else None
+
+    @staticmethod
+    def policy_message(why, market, locale):
+        days, excluded = MARKETS[market]
+        return LANG[locale][excluded if why == "category" else why].format(days=days, market=market)
 
     def policy_reason(self, order, item):
         if order["status"]!="delivered" or not order.get("delivery_date"):

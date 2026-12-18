@@ -1,9 +1,9 @@
 """Exact synthetic messages permitted for Vertex intake."""
 
 UTTERANCES = {
-    "en": "I would like to send a lamp back.",
-    "fr": "Je souhaite renvoyer une lampe.",
-    "ja": "ランプを返品したいです。",
+    "en": "I would like to return an item of clothing.",
+    "fr": "Je souhaite retourner un vêtement.",
+    "ja": "衣類を返品したいです。",
 }
 ALLOWED = frozenset(UTTERANCES.values())
 GUIDED_ORDERS = {

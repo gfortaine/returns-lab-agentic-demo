@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from factory import confirmation_contract, vertex_intake
+from factory.intake_fixtures import ALLOWED, UTTERANCES
 from returns_agent import Agent, ROOT
 import server
 
@@ -25,12 +26,12 @@ class FixtureTests(unittest.TestCase):
     def identify(self, order, email_name):
         return self.agent.turn(message=f"{order} {email_name}@returns-lab.example", locale="en")
 
-    def lamp_condition(self):
+    def polo_condition(self):
         verified = self.identify("LAB-NORTH-7101", "demo")
         sid = verified["session"]
         picked = self.agent.turn(sid, action="item", value="N7101-A")
         self.assertEqual(picked["stage"], "reason")
-        self.assertEqual(self.agent.turn(sid, message="Too tall for the shelf")["stage"], "condition")
+        self.assertEqual(self.agent.turn(sid, message="It’s too big for me.")["stage"], "condition")
         return sid
 
     def attest(self, sid):
@@ -40,7 +41,7 @@ class FixtureTests(unittest.TestCase):
         return next(choice["value"] for choice in review["choices"] if choice["action"] == "confirm")
 
     def test_attest_confirm_and_retry(self):
-        sid = self.lamp_condition()
+        sid = self.polo_condition()
         self.assertNotIn("return_id", self.agent.turn(sid, action="confirm", value="guessed"))
         token = self.attest(sid)
         self.assertNotIn("return_id", self.agent.turn(sid, message="yes"))
@@ -55,7 +56,7 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(retry, first)
         reopened = Agent(ROOT / "data/orders.json", self.store_path)
         order = reopened.orders["LAB-NORTH-7101"]
-        receipt = reopened.store.commit(token, order, order["items"][0], "Too tall for the shelf")
+        receipt = reopened.store.commit(token, order, order["items"][0], "It’s too big for me.")
         self.assertIsNotNone(receipt)
         self.assertEqual(receipt.return_id, first["return_id"])
         duplicate = reopened.turn(message="LAB-NORTH-7101 demo@returns-lab.example")
@@ -71,11 +72,13 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(known["stage"], "intake")
         self.assertEqual(known["choices"], [])
         self.assertNotIn("return_id", known)
-        self.assertNotIn("Linen Desk Lamp", known["message"])
+        self.assertNotIn("Cotton piqué polo", known["message"])
+        self.assertNotIn("items", known["view"])
+        self.assertNotIn("variants", known["view"])
         self.assertEqual(self.count_returns(), 0)
 
     def test_chat_keeps_contacts_and_reason_out_of_intake(self):
-        phrase = "I would like to send a lamp back."
+        phrase = UTTERANCES["en"]
         seen = []
 
         def predict(message):
@@ -93,12 +96,11 @@ class FixtureTests(unittest.TestCase):
 
     def test_only_predefined_reasons_progress_and_are_saved(self):
         cases = [
-            ("en", "LAB-NORTH-7101", "demo", "N7101-A", "Doesn't fit my desk.", "Does not fit my desk."),
-            ("fr", "LAB-NORTH-7102", "boundary", "N7102-A",
-             "Cet article ne tient pas sur mon bureau.", "Cet article ne tient pas sur mon bureau."),
-            ("ja", "LAB-COAST-8201", "coast", "C8201-B", "机に収まりません。", "机に収まりません。"),
+            ("en", "LAB-NORTH-7101", "demo", "N7101-A", "It’s too small for me."),
+            ("fr", "LAB-NORTH-7102", "boundary", "N7102-A", "La couleur ne me va pas."),
+            ("ja", "LAB-COAST-8201", "coast", "C8201-B", "サイズが大きすぎました。"),
         ]
-        for locale, order, email, item, valid, canonical in cases:
+        for locale, order, email, item, canonical in cases:
             with self.subTest(locale=locale):
                 sid = self.identify(order, email)["session"]
                 picked = self.agent.turn(sid, action="item", value=item, locale=locale)
@@ -113,7 +115,7 @@ class FixtureTests(unittest.TestCase):
                     self.assertEqual(conn.execute("SELECT reason FROM quotes WHERE line_id = ?", (item,)).fetchall(), [])
                     self.assertEqual(conn.execute("SELECT reason FROM returns WHERE line_id = ?", (item,)).fetchall(), [])
 
-                self.assertEqual(self.agent.turn(sid, message=valid)["stage"], "condition")
+                self.assertEqual(self.agent.turn(sid, message=canonical)["stage"], "condition")
                 token = self.attest(sid)
                 receipt = self.agent.turn(sid, action="confirm", value=token)
                 self.assertEqual(receipt["stage"], "done")
@@ -122,6 +124,65 @@ class FixtureTests(unittest.TestCase):
                                      [(canonical,)])
                     self.assertEqual(conn.execute("SELECT reason FROM returns WHERE line_id = ?", (item,)).fetchall(),
                                      [(canonical,)])
+
+    def test_apparel_reasons_translate_through_review_and_receipt(self):
+        reasons = {
+            "too_small": {"fr": "C’est trop petit pour moi.", "en": "It’s too small for me.", "ja": "サイズが小さすぎました。"},
+            "too_big": {"fr": "C’est trop grand pour moi.", "en": "It’s too big for me.", "ja": "サイズが大きすぎました。"},
+            "color": {"fr": "La couleur ne me va pas.", "en": "The color doesn’t suit me.", "ja": "色が似合いませんでした。"},
+        }
+        knit = {
+            "fr": ("Pull torsadé", "Écru · Taille S"),
+            "en": ("Cable-knit sweater", "Ecru · Size S"),
+            "ja": ("ケーブルニット", "エクリュ · Sサイズ"),
+        }
+        for key, translations in reasons.items():
+            for language, value in translations.items():
+                with self.subTest(key=key, language=language):
+                    start = self.agent.turn(action="start", value="LAB-COAST-8201", locale=language)
+                    sid = start["session"]
+                    picked = self.agent.turn(sid, action="item", value="C8201-B")
+                    offered = {r["key"]: (r["label"], r["value"]) for r in picked["view"]["reasons"]}
+                    self.assertEqual(offered, {k: (v[language], v[language]) for k, v in reasons.items()})
+                    self.assertIn(value, picked["message"])
+                    self.assertEqual(self.agent.turn(sid, message=offered[key][1])["view"]["reason"], value)
+                    review = self.agent.turn(sid, action="condition_ok")
+                    self.assertIn(knit[language][0], review["message"])
+                    token = next(c["value"] for c in review["choices"] if c["action"] == "confirm")
+                    for locale, translated in translations.items():
+                        localized = self.agent.turn(sid, action="present", locale=locale)
+                        self.assertIn(translated, localized["message"])
+                        self.assertEqual(localized["view"]["reason"], translated)
+                        self.assertIn(knit[locale][1], localized["message"])
+                        self.assertIn({"action": "confirm", "value": token}, localized["choices"])
+                    done = self.agent.turn(sid, action="confirm", value=token)
+                    for locale, translated in translations.items():
+                        receipt = self.agent.turn(sid, action="present", locale=locale)
+                        self.assertEqual(receipt["return_id"], done["return_id"])
+                        view = receipt["view"]
+                        self.assertEqual(view["item"], "C8201-B")
+                        self.assertEqual(view["reason"], translated)
+                        self.assertEqual((view["items"][view["item"]], view["variants"][view["item"]]), knit[locale])
+        self.assertEqual(self.count_returns(), 9)
+
+    def test_legacy_reasons_are_accepted_but_never_suggested_or_reinterpreted(self):
+        fit = "Does not fit my desk."
+        height = "Too tall for the shelf"
+        for old in (fit, "Doesn't fit my desk.", "Doesn’t fit my desk.", "Cet article ne tient pas sur mon bureau.",
+                    "机に収まりません。", height):
+            with self.subTest(old=old):
+                sid = self.identify("LAB-NORTH-7101", "demo")["session"]
+                picked = self.agent.turn(sid, action="item", value="N7101-A")
+                self.assertNotIn(old, picked["message"])
+                self.assertNotIn(old, [r["value"] for r in picked["view"]["reasons"]])
+                self.assertEqual(self.agent.turn(sid, message=old, locale="en")["stage"], "condition")
+                token = self.attest(sid)
+                review = self.agent.turn(sid, action="present", locale="en")
+                self.assertEqual(review["view"]["reason"], height if old == height else fit)
+                canonical = fit if old in ("Doesn't fit my desk.", "Doesn’t fit my desk.") else old
+                with closing(confirmation_contract.connect(str(self.store_path))) as conn:
+                    self.assertEqual(conn.execute("SELECT reason FROM quotes WHERE token = ?", (token,)).fetchone(),
+                                     (canonical,))
 
     def test_market_eligibility(self):
         cases = [
@@ -140,7 +201,7 @@ class FixtureTests(unittest.TestCase):
                 result = self.agent.turn(sid, action="item", value=item)
                 if denial is None:
                     self.assertEqual(result["stage"], "reason")
-                    self.agent.turn(sid, message="Does not fit my desk.")
+                    self.agent.turn(sid, message="The color doesn’t suit me.")
                     self.attest(sid)
                 else:
                     self.assertEqual(result["stage"], "item")
@@ -148,12 +209,12 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(self.count_returns(), 0)
 
     def test_non_confirming_paths_do_not_write(self):
-        sid = self.lamp_condition()
+        sid = self.polo_condition()
         refusal = self.agent.turn(sid, action="condition_no")
         self.assertEqual(refusal["stage"], "item")
         self.assertTrue(all(choice["action"] != "confirm" for choice in refusal["choices"]))
 
-        sid = self.lamp_condition()
+        sid = self.polo_condition()
         token = self.attest(sid)
         self.agent.turn(sid, action="cancel")
         stale = self.agent.turn(sid, action="confirm", value=token)
@@ -170,11 +231,13 @@ class FixtureTests(unittest.TestCase):
             start = self.agent.turn(action="start", value="LAB-NORTH-7101", locale="fr")
             sid = start["session"]
             self.assertEqual(start["stage"], "item")
-            self.assertEqual(start["view"]["items"]["N7101-A"], "Lampe de bureau en lin")
+            self.assertEqual(start["view"]["items"]["N7101-A"], "Polo en coton piqué")
+            self.assertEqual(start["view"]["variants"]["N7101-A"], "Vert forêt · Taille M")
+            self.assertIn({"action": "item", "value": "N7101-A", "label": "Polo en coton piqué"}, start["choices"])
             reason = self.agent.turn(sid, action="item", value="N7101-A", locale="fr")
-            desk = next(choice for choice in reason["view"]["reasons"] if choice["key"] == "desk")
-            self.assertEqual(desk["value"], "Cet article ne tient pas sur mon bureau.")
-            self.agent.turn(sid, message=desk["value"], locale="fr")
+            small = next(choice for choice in reason["view"]["reasons"] if choice["key"] == "too_small")
+            self.assertEqual(small["value"], "C’est trop petit pour moi.")
+            self.agent.turn(sid, message=small["value"], locale="fr")
             token = self.attest(sid)
             live = self.agent.sessions[sid]
             snapshot = (live.verified, live.item_id, live.reason, live.token, live.stage, live.locale)
@@ -185,8 +248,9 @@ class FixtureTests(unittest.TestCase):
                                          message="cancel", value=token)
                 self.assertEqual(review["stage"], "review")
                 self.assertEqual(review["locale"], "ja")
-                self.assertEqual(review["view"]["reason"], "机に収まりません。")
-                self.assertIn("リネンのデスクランプ", review["message"])
+                self.assertEqual(review["view"]["reason"], "サイズが小さすぎました。")
+                self.assertIn("コットン鹿の子ポロシャツ", review["message"])
+                self.assertIn("フォレストグリーン · Mサイズ", review["message"])
                 self.assertIn({"action": "confirm", "value": token}, review["choices"])
                 self.assertNotIn("return_id", review)
                 self.assertEqual(
@@ -203,7 +267,7 @@ class FixtureTests(unittest.TestCase):
             self.assertEqual(refresh["return_id"], done["return_id"])
             self.assertNotIn("confirm", [choice["action"] for choice in refresh["choices"]])
             self.assertEqual(self.count_returns(), 1)
-            predict.assert_called_once_with("Je souhaite renvoyer une lampe.")
+            predict.assert_called_once_with(UTTERANCES["fr"])
 
     def test_guided_blocked_scenarios_refresh_and_keep_item_choices(self):
         cases = [
@@ -217,14 +281,22 @@ class FixtureTests(unittest.TestCase):
                 self.assertEqual(self.agent.turn(sid, action="present", locale="fr")["stage"], "item")
                 blocked = self.agent.turn(sid, action="item", value=item)
                 self.assertIn(english, blocked["message"])
+                french = self.agent.turn(sid, action="present", locale="fr")
+                self.assertEqual(french["message"], "Les parfums ne sont pas repris dans cet exemple."
+                                 if alternate else "Le délai de retour de 18 jours est dépassé.")
                 refreshed = self.agent.turn(sid, action="present", locale="ja")
                 self.assertEqual(refreshed["view"]["notice"], "denied")
                 self.assertIn(japanese, refreshed["message"])
                 self.assertEqual(refreshed["stage"], "item")
                 if alternate:
+                    self.assertEqual(refreshed["view"]["items"][item], "オードトワレ")
+                    self.assertEqual(refreshed["view"]["variants"][item], "アンバー · 50 ml")
                     picked = self.agent.turn(sid, action="item", value=alternate, locale="ja")
                     self.assertIsNone(picked["view"]["notice"])
                     self.assertEqual(picked["stage"], "reason")
+                else:
+                    self.assertEqual(refreshed["view"]["items"][item], "メリノウールカーディガン")
+                    self.assertEqual(refreshed["view"]["variants"][item], "ボルドー · Lサイズ")
         self.assertEqual(self.count_returns(), 0)
         sessions = len(self.agent.sessions)
         self.assertIsNone(self.agent.turn("expired-session", action="present", locale="fr")["session"])
@@ -234,10 +306,20 @@ class FixtureTests(unittest.TestCase):
 
 
 class GuardTests(unittest.TestCase):
+    expected_utterances = {
+        "en": "I would like to return an item of clothing.",
+        "fr": "Je souhaite retourner un vêtement.",
+        "ja": "衣類を返品したいです。",
+    }
+
+    def test_exact_clothing_intake_allowlist(self):
+        self.assertEqual(UTTERANCES, self.expected_utterances)
+        self.assertEqual(ALLOWED, frozenset(self.expected_utterances.values()))
+
     def test_vertex_allowlist_and_budget(self):
-        english = "I would like to send a lamp back."
-        french = "Je souhaite renvoyer une lampe."
-        japanese = "ランプを返品したいです。"
+        english = self.expected_utterances["en"]
+        french = self.expected_utterances["fr"]
+        japanese = self.expected_utterances["ja"]
         sent = []
 
         def fake_generate(url, body):

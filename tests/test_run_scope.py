@@ -20,7 +20,7 @@ class RunScopeTests(unittest.TestCase):
         self.start = self.now = datetime(2026, 1, 2, tzinfo=timezone.utc)
         self.scope, self.other = (secrets.token_urlsafe(24) for _ in range(2))
         self.order = dict(order_id="LAB-ORDER", market="NORTH", delivery_date="2026-01-02")
-        self.item = dict(item_id="LAB-LINE", category="furniture")
+        self.item = dict(item_id="LAB-LINE", category="apparel")
         self.reason = "Does not fit"
         self.binding = dict(
             owner_id="LAB-ORDER", verified=True, market="NORTH",
