@@ -1,4 +1,4 @@
-"""Opt-in Vertex intake. Only canonical synthetic fixture text leaves the app."""
+"""Opt-in Vertex intake for fixed fixtures and bounded, synthetic domain signals."""
 from _thread import LockType
 from dataclasses import dataclass, field
 import json
@@ -8,6 +8,7 @@ from threading import Lock
 from time import monotonic
 
 from .intake_fixtures import ALLOWED, INTENTS, LOCALES
+from .conversation_signals import MEANINGS, valid_signals
 
 MODEL = "gemini-3.8-flash"
 HOST = "https://aiplatform.eu.rep.googleapis.com"
@@ -79,7 +80,7 @@ def _unique_object(pairs):
     return obj
 
 
-def _prediction(reply):
+def _prediction(reply, fields):
     if not isinstance(reply, dict):
         raise VertexUnavailable("invalid_response")
     feedback = reply.get("promptFeedback")
@@ -102,11 +103,9 @@ def _prediction(reply):
         obj = json.loads(part["text"], object_pairs_hook=_unique_object)
     except (ValueError, RecursionError):
         raise VertexUnavailable("schema_error") from None
-    if not isinstance(obj, dict) or set(obj) != {"intent", "lang"}:
+    if not isinstance(obj, dict) or set(obj) != set(fields):
         raise VertexUnavailable("schema_error")
-    if not isinstance(obj["intent"], str) or obj["intent"] not in INTENTS:
-        raise VertexUnavailable("schema_error")
-    if not isinstance(obj["lang"], str) or obj["lang"] not in LOCALES:
+    if any(not isinstance(obj[k], str) or obj[k] not in allowed for k, allowed in fields.items()):
         raise VertexUnavailable("schema_error")
     return obj
 
@@ -118,56 +117,86 @@ class VertexIntent:
         self.project = os.environ.get("VERTEX_PROJECT", "")
         self._generate = generate
         self._fixtures = {key: _Fixture() for key in ALLOWED}
+        self._interpret_lock = Lock()
+        self._signals = {}
 
     def predict(self, message):
-        global _attempts
         fixture = self._fixtures.get(message)
         if fixture is None:
             return {}
+        return self._request(fixture.lock, self._fixtures, message,
+                             "Classify this fictional storefront message. Identify its intent and language.",
+                             {"intent": INTENTS, "lang": LOCALES}, 1024)
+
+    def interpret(self, words, *, product, topic, locale):
+        if not valid_signals(words, product, topic, locale):
+            return {}
+        packet = json.dumps({"product": product, "topic": topic, "locale": locale, "cues": words},
+                            separators=(",", ":"))
+        return self._request(self._interpret_lock, self._signals, packet, (
+            "Interpret ordered semantic cues from a fictional clothing returns conversation. "
+            "Infer the shopper's likely concern, not an action. Use window for time remaining, "
+            "conditions for required state or parts, eligibility for whether returns are allowed, "
+            "too_small, too_big or color for a likely complaint. Consider metaphor and negation. "
+            "If evidence is weak or conflicting use unknown."
+        ), {"meaning": MEANINGS}, 384)
+
+    def _request(self, lock, cache, message, instruction, fields, tokens):
+        global _attempts
         started = monotonic()
-        if not fixture.lock.acquire(blocking=False):
+        if not lock.acquire(blocking=False):
             self._log("busy", started)
             return {}
         try:
-            if fixture.prediction is not None:
+            fixture = cache.get(message)
+            if fixture and fixture.prediction is not None:
                 self._log("cache_hit", started)
                 return fixture.prediction.copy()
             if not re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", self.project):
                 raise VertexUnavailable("project_not_configured")
             url = f"{HOST}/v1/projects/{self.project}/locations/eu/publishers/google/models/{MODEL}:generateContent"
             body = {
-                "systemInstruction": {"parts": [{"text": (
-                    "Classify this fictional storefront message. Identify its intent and language."
-                )}]},
+                "systemInstruction": {"parts": [{"text": instruction}]},
                 "contents": [{"role": "user", "parts": [{"text": message}]}],
                 "generationConfig": {
                     "candidateCount": 1,
-                    "maxOutputTokens": 1024,
+                    "maxOutputTokens": tokens,
                     "responseMimeType": "application/json",
                     "responseJsonSchema": {
                         "type": "object",
                         "properties": {
-                            "intent": {"type": "string", "enum": sorted(INTENTS)},
-                            "lang": {"type": "string", "enum": sorted(LOCALES)},
+                            key: {"type": "string", "enum": sorted(values)} for key, values in fields.items()
                         },
-                        "required": ["intent", "lang"],
+                        "required": list(fields),
                         "additionalProperties": False,
                     },
                 },
             }
+            if "meaning" in fields:
+                body["generationConfig"]["thinkingConfig"] = {"thinkingLevel": "LOW"}
             with _admission_lock:
                 if _attempts >= MAX_ATTEMPTS:
                     raise VertexUnavailable("attempt_budget_exhausted")
                 _attempts += 1
-            result = _prediction(self._generate(url, body))
+            result = _prediction(self._generate(url, body), fields)
+            if fixture is None:
+                fixture = cache[message] = _Fixture()
             fixture.prediction = result
             self._log("accepted", started)
             return result.copy()
         except VertexUnavailable as exc:
-            self._log(str(exc), started)
+            code = str(exc)
+            if code not in {"attempt_budget_exhausted", "project_not_configured", "dependency_missing",
+                            "http_error", "invalid_response", "refused", "incomplete_or_refused",
+                            "schema_error", "transport_error", "auth_error"}:
+                code = "provider_error"
+            self._log(code, started)
+            return {}
+        except OSError:
+            self._log("transport_error", started)
             return {}
         finally:
-            fixture.lock.release()
+            lock.release()
 
     @staticmethod
     def _log(outcome, started):

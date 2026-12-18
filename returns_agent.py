@@ -9,6 +9,7 @@ import secrets
 import threading
 import time
 
+import conversation
 from factory.intake_fixtures import ALLOWED, GUIDED_ORDERS, UTTERANCES
 from factory.storage import SqliteConfirmation
 from returns_policy import MARKETS, exclusion
@@ -133,6 +134,7 @@ class Session:
     updated: float = field(default_factory=time.monotonic)
     lock: object = field(default_factory=threading.Lock)
     scope: str = ""
+    dialog: conversation.Dialog = field(default_factory=conversation.Dialog)
 
     def set_item(self, item_id):
         self.item_id, self.reason, self.token, self.return_id = item_id, None, None, None
@@ -143,6 +145,7 @@ class Agent:
         data = json.loads(Path(orders_file).read_text(encoding="utf-8"))
         self.today = date.fromisoformat(data["reference_date"])
         self.orders = {o["order_id"]: o for o in data["orders"]}
+        self.public = conversation.public_items(self.orders)
         self.store = SqliteConfirmation(Path(returns_file), self.today)
         self.model = model
         self.sessions = {}
@@ -165,19 +168,55 @@ class Agent:
 
     def turn(self, sid=None, message="", action=None, value=None, locale=None):
         guided = action == "start"
+        chat = action in {"chat", "example", "resume"}
         if guided and (sid is not None or not isinstance(value, str) or value not in GUIDED_ORDERS or message):
             raise ValueError("Expected a public demo scenario and a new session.")
-        sid,s = self.session(sid, create=action != "present", guided=guided)
+        if chat and (not isinstance(message, str) or len(message) > 1000 or
+                     (action == "chat" and (not message.strip() or value is not None)) or
+                     (action != "chat" and message) or
+                     (action == "example" and value not in GUIDED_ORDERS) or
+                     (action == "resume" and (not sid or value is not None))):
+            raise ValueError("Expected a public conversation turn.")
+        if action == "confirm" and message:
+            raise ValueError("Confirmation is a dedicated action.")
+        sid,s = self.session(sid, create=action != "present" and not (chat and sid is not None),
+                             guided=guided or chat)
         with s.lock:
-            if guided:
+            s.intake_source = "rules"
+            if chat and sid is None:
+                ans = {"message": LANG[locale if locale in LANG else s.locale]["stale"], "choices": []}
+            elif chat:
+                if not s.scope:
+                    raise ValueError("Expected a public session.")
+                if locale in LANG:
+                    s.locale = locale
+                elif re.search(r"[ぁ-んァ-ン一-龯]", message):
+                    s.locale = "ja"
+                elif re.search(r"\b(?:bonjour|mon|retourner|retour|commande|article|souhaite|je|jours|pull)\b", message, re.I):
+                    s.locale = "fr"
+                ans = conversation.respond(self, s, action, message, value, REASONS)
+            elif action == "present" and s.dialog.reply:
+                ans = conversation.present(self, s, locale if locale in LANG else s.locale)
+            elif guided:
                 locale = locale if locale in LANG else "fr"
                 self._turn(s, UTTERANCES[locale], None, None, locale)
                 # Known guided intent takes precedence over the advisory intake classification.
                 s.stage = "intake"
                 ans = self._turn(s, f"{value} {GUIDED_ORDERS[value]}", None, None, locale)
             else:
+                if action != "present":
+                    focus = conversation.PRODUCT.get(s.item_id) if action == "condition_no" else None
+                    s.dialog = conversation.Dialog(focus=focus)
                 ans = self._turn(s, message, action, value, locale)
+                if s.scope and action == "item" and value in conversation.PRODUCT and s.verified:
+                    if any(item["item_id"] == value for item in self.orders[s.verified]["items"]):
+                        s.dialog.focus = conversation.PRODUCT[value]
             lang = locale if action == "present" and locale in LANG else s.locale
+            if s.scope and s.stage == "condition" and not s.notice and not s.dialog.reply:
+                key = next((key for key, labels in REASONS.items() if s.reason in labels.values()), None)
+                product = conversation.PRODUCT.get(s.item_id)
+                if key and product in {"polo", "sweater"}:
+                    ans["message"] = conversation.condition_prompt(lang, product, key)
             return {"session":sid, "locale":lang, "stage":s.stage, "intake_source":s.intake_source,
                     **ans, "view":self._view(s, lang)}
 
@@ -189,7 +228,23 @@ class Agent:
                         items={i["item_id"]: item_name(i, lang) for i in order["items"]},
                         variants={i["item_id"]: item_variant(i, lang) for i in order["items"]},
                         item=s.item_id)
-        if s.stage == "reason":
+        reply = s.dialog.reply
+        if reply:
+            view["reply"] = reply.key
+            if reply.suggestion:
+                view["suggestion"] = reply.suggestion
+            if reply.key in {"which", "pair"}:
+                view["targets"] = {item["item_id"]: item_name(item, lang)
+                                   for order, item in self.public.values()
+                                   if reply.key == "which" or order["order_id"] == "LAB-COAST-8201"}
+        focus = conversation.PRODUCT.get(s.item_id) or s.dialog.focus
+        if s.scope and focus in self.public:
+            order, item = self.public[focus]
+            view["focus"] = {"id": item["item_id"], "name": item_name(item, lang),
+                             "variant": item_variant(item, lang)}
+            if reply and reply.product == focus and not self.policy_reason(order, item):
+                view["can_prepare"] = True
+        if s.stage == "reason" or (reply and reply.key in {"fit", "suggest"}):
             view["reasons"] = [
                 {"key":key, "value":labels[lang], "label":labels[lang]}
                 for key, labels in REASONS.items()

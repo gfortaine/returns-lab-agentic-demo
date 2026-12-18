@@ -4,6 +4,8 @@
 !server.py
 !returns_agent.py
 !returns_policy.py
+!conversation.py
+!factory/conversation_signals.py
 !factory/confirmation_contract.py
 !factory/storage.py
 !factory/intake_fixtures.py

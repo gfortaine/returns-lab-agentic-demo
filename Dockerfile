@@ -5,8 +5,8 @@ WORKDIR /app
 COPY requirements-vertex.txt ./
 RUN pip install --no-cache-dir -r requirements-vertex.txt
 
-COPY server.py returns_agent.py returns_policy.py ./
-COPY factory/confirmation_contract.py factory/storage.py factory/intake_fixtures.py factory/vertex_intake.py ./factory/
+COPY server.py returns_agent.py returns_policy.py conversation.py ./
+COPY factory/confirmation_contract.py factory/storage.py factory/intake_fixtures.py factory/vertex_intake.py factory/conversation_signals.py ./factory/
 COPY data/orders.json ./data/
 COPY frontend/index.html frontend/app.js frontend/style.css frontend/favicon.svg ./frontend/
 

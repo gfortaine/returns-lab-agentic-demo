@@ -125,7 +125,7 @@ def make_handler(agent, *, extra_origins=(), public_preview=False):
                         raise ValueError()
                     if isinstance(val,str) and len(val) > {"message":1000,"value":128}.get(key,64):
                         raise ValueError()
-                if body.get("action") not in {None,"start","present","item","change","reset","cancel","human","confirm","condition_ok","condition_no"}:
+                if body.get("action") not in {None,"start","chat","example","resume","present","item","change","reset","cancel","human","confirm","condition_ok","condition_no"}:
                     raise ValueError()
                 result = agent.turn(sid=body.get("session"), message=body.get("message") or "",
                                     action=body.get("action"), value=body.get("value"), locale=body.get("locale"))
@@ -151,7 +151,7 @@ def main():
     parser.add_argument("--public-preview", action="store_true", help="Enable the shared chat rate limit for a public synthetic preview")
     intake = parser.add_mutually_exclusive_group()
     intake.add_argument("--offline", action="store_true", help="Keep inference offline (default)")
-    intake.add_argument("--vertex-intake", action="store_true", help="Permit Vertex EU for three fixed fictional utterances only")
+    intake.add_argument("--vertex-intake", action="store_true", help="Permit Vertex EU for fixed fixtures and approved vocabulary cues")
     opts=parser.parse_args()
     model = None
     if opts.vertex_intake:

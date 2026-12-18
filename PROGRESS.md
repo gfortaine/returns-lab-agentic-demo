@@ -1,5 +1,5 @@
 # Returns Lab
 
-The guided boutique return now pairs original studio illustrations with localized quick replies. The fictional orders cover an eligible polo, an expired cardigan and a mixed fragrance and knitwear order. The guide uses the existing chat, eligibility and confirmation flow.
+Lou now accepts FR/EN/JA questions and returns from the first screen, alongside the original Studio garments and optional suggestions. The public conversation keeps fixture context, not raw text. Policy, confirmation and storage are unchanged. Optional Vertex EU interpretation uses bounded vocabulary cues and shares the legacy six-attempt budget.
 
-Before the final intake typography adjustment, the build and all 24 tests passed. Across 54 offline combinations, no return was saved before confirmation and retries replayed the same receipt. Updated screenshots were reviewed. At 320px, the local help worked by keyboard in French, English and Japanese without an API call.
+Reviewer QA: 31 tests passed before refinements. Vertex EU accepted three live suggestions (FR/EN/JA) with LOW thinking and 384 tokens. Offline UI checks covered nine journeys, replay and a fully visible receipt at 320px. Rerun the full suite after the side-item clarification fix.
