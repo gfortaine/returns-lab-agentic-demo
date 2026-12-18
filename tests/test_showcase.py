@@ -7,8 +7,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from factory import confirmation_contract, vertex_intake
-from factory.intake_fixtures import ALLOWED, UTTERANCES
+from factory import confirmation_contract
 from returns_agent import Agent, ROOT
 import server
 
@@ -77,22 +76,16 @@ class FixtureTests(unittest.TestCase):
         self.assertNotIn("variants", known["view"])
         self.assertEqual(self.count_returns(), 0)
 
-    def test_chat_keeps_contacts_and_reason_out_of_intake(self):
-        phrase = UTTERANCES["en"]
-        seen = []
-
-        def predict(message):
-            seen.append(message)
-            return {"intent": "return", "lang": "en"}
-
-        self.agent.model = SimpleNamespace(predict=predict)
+    def test_private_lookup_and_reason_never_use_inference(self):
+        phrase = "I would like to return an item of clothing."
+        generate = self.enterContext(patch("lou_orchestrator.workflow.generate"))
         sid = self.agent.turn(message=phrase)["session"]
         self.agent.turn(sid, message="555-0104")
         self.agent.turn(sid, message=f" {phrase}")
         self.agent.turn(sid, message="LAB-NORTH-7101 demo@returns-lab.example")
         self.agent.turn(sid, action="item", value="N7101-A")
         self.agent.turn(sid, message=phrase)
-        self.assertEqual(seen, [phrase])
+        generate.assert_not_called()
 
     def test_only_predefined_reasons_progress_and_are_saved(self):
         cases = [
@@ -223,11 +216,7 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(self.count_returns(), 0)
 
     def test_guided_locale_refresh_preserves_quote_and_receipt(self):
-        self.agent.model = SimpleNamespace(
-            source="vertex_gemini",
-            predict=lambda _: {"intent": "unsupported", "lang": "en"},
-        )
-        with patch.object(self.agent.model, "predict", wraps=self.agent.model.predict) as predict:
+        with patch("lou_orchestrator.workflow.generate") as generate:
             start = self.agent.turn(action="start", value="LAB-NORTH-7101", locale="fr")
             sid = start["session"]
             self.assertEqual(start["stage"], "item")
@@ -267,7 +256,7 @@ class FixtureTests(unittest.TestCase):
             self.assertEqual(refresh["return_id"], done["return_id"])
             self.assertNotIn("confirm", [choice["action"] for choice in refresh["choices"]])
             self.assertEqual(self.count_returns(), 1)
-            predict.assert_called_once_with(UTTERANCES["fr"])
+            generate.assert_not_called()
 
     def test_guided_blocked_scenarios_refresh_and_keep_item_choices(self):
         cases = [
@@ -306,56 +295,10 @@ class FixtureTests(unittest.TestCase):
 
 
 class GuardTests(unittest.TestCase):
-    expected_utterances = {
-        "en": "I would like to return an item of clothing.",
-        "fr": "Je souhaite retourner un vêtement.",
-        "ja": "衣類を返品したいです。",
-    }
-
-    def test_exact_clothing_intake_allowlist(self):
-        self.assertEqual(UTTERANCES, self.expected_utterances)
-        self.assertEqual(ALLOWED, frozenset(self.expected_utterances.values()))
-
-    def test_vertex_allowlist_and_budget(self):
-        english = self.expected_utterances["en"]
-        french = self.expected_utterances["fr"]
-        japanese = self.expected_utterances["ja"]
-        sent = []
-
-        def fake_generate(url, body):
-            self.assertTrue(url.startswith("https://aiplatform.eu.rep.googleapis.com/"))
-            self.assertTrue(url.endswith("/locations/eu/publishers/google/models/gemini-3.8-flash:generateContent"))
-            text = body["contents"][0]["parts"][0]["text"]
-            sent.append(text)
-            if text != english:
-                raise vertex_intake.VertexUnavailable("test_failure")
-            return {"candidates": [{"finishReason": "STOP", "content": {
-                "parts": [{"text": json.dumps({"intent": "return", "lang": "en"})}]
-            }}]}
-
-        with (patch.dict("os.environ", {"VERTEX_PROJECT": "returns-lab-demo"}),
-              patch.object(vertex_intake, "_attempts", 0), redirect_stdout(StringIO())):
-            model = vertex_intake.VertexIntent(generate=fake_generate)
-            for text in ("unrelated", english.lower(), f" {english}",
-                         f"{english} demo@returns-lab.example", "555-0104"):
-                self.assertEqual(model.predict(text), {})
-            self.assertEqual(sent, [])
-
-            expected = {"intent": "return", "lang": "en"}
-            self.assertEqual(model.predict(english), expected)
-            self.assertEqual(model.predict(english), expected)
-            other = vertex_intake.VertexIntent(generate=fake_generate)
-            for adapter, text in [(model, french), (other, japanese), (other, french),
-                                  (model, japanese), (model, french), (other, english)]:
-                self.assertEqual(adapter.predict(text), {})
-            self.assertEqual(sent, [english, french, japanese, french, japanese, french])
-            self.assertEqual(model.predict(english), expected)
-            self.assertEqual(len(sent), 6)
-
     def test_public_chat_guards(self):
         origin = "https://preview.returns-lab.example"
-        agent = SimpleNamespace(turn=lambda **_: {"stage": "intake", "locale": "en", "intake_source": "rules"})
-        handler = server.make_handler(agent, extra_origins=(origin,), public_preview=True)
+        self.enterContext(patch.object(server.workflow, "turn", return_value={"session": None}))
+        handler = server.make_handler(object(), extra_origins=(origin,), public_preview=True)
 
         def request(*headers, body=b"{}"):
             lines = ["POST /api/chat HTTP/1.1", "Host: localhost:8791",

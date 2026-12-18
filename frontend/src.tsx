@@ -5,18 +5,24 @@ import { Studio, type Look } from "./Studio";
 
 type Choice = { action: string; value?: string; message?: string };
 type Product = { id: string; name: string; variant?: string };
+type Fact = {
+  name: string; decision: "eligible" | "window" | "category" | "status" | "already";
+  today: string; days: number; delivery: string | null; deadline: string | null; remaining: number | null;
+};
 type Result = {
   session: string | null;
   locale: Locale;
   stage: "intake" | "item" | "reason" | "condition" | "review" | "done" | "handoff";
-  message: string;
+  message?: string;
+  turn_id?: string;
   choices: Choice[];
-  intake_source: string;
   return_id?: string;
   view: {
     notice: string | null;
     reply?: string;
     focus?: Product;
+    facts?: Fact[];
+    condition_failed?: boolean;
     can_prepare?: boolean;
     suggestion?: string;
     targets?: Record<string, string>;
@@ -28,7 +34,8 @@ type Result = {
     reasons?: { key: string; value: string; label: string }[];
   };
 };
-type Turn = { text: string; locale: Locale; result: Result };
+type Turn = { text: string; locale: Locale; message: string; result: Result };
+type Retry = { request: Choice; text: string; language: Locale; typed: boolean };
 
 const scenarios = [
   { key: "eligible", order: "LAB-NORTH-7101", look: "polo" },
@@ -53,33 +60,48 @@ function Icon({ name }: { name: "hanger" | "globe" | "down" | "send" | "check" }
   </svg>;
 }
 
-function Answer({ result, latest }: { result: Result; latest: boolean }) {
+function Answer({ turn, latest }: { turn: Turn; latest: boolean }) {
+  const { result } = turn;
   const { view, stage, locale } = result;
   const tr = copy[locale];
   const notice = view.notice && !view.reply;
-  const single = Object.keys(view.items ?? {}).length === 1;
   const summary = (!view.reply || view.reply === "confirm") && (stage === "review" || stage === "done");
-  const message = view.reply || notice ? result.message : {
-    item: single ? tr.single : result.message, reason: tr.reason, review: tr.review, done: tr.done,
-    condition: result.message, handoff: result.message, intake: tr.intake,
-  }[stage];
-  return <div className={`answer${notice ? " notice" : ""}${summary ? " critical" : ""}`} lang={locale} data-testid={latest && view.notice ? "stage-notice" : undefined}>
-    {stage === "item" && !view.reply && view.order && <p className="order">{tr.order} <bdi>{view.order}</bdi></p>}
-    <h2 tabIndex={latest ? -1 : undefined} data-testid={latest ? "stage-heading" : undefined}>
-      {summary && stage === "done" && <Icon name="check"/>}{message}
-    </h2>
-    {summary && <dl className="summary">
-      {stage === "done" && <div className="receipt">
-        <dt>{tr.receipt}</dt><dd><bdi data-testid={latest ? "return-reference" : undefined}>{result.return_id}</bdi></dd>
-      </div>}
-      <div><dt>{tr.order}</dt><dd><bdi>{view.order}</bdi></dd></div>
-      {view.item && <div>
-        <dt>{tr.product}</dt><dd>{view.items?.[view.item]}<span className="note">{view.variants?.[view.item]}</span></dd>
-      </div>}
-      <div><dt>{tr.reasonLabel}</dt><dd>{view.reason}</dd></div>
-      <div><dt>{tr.conditionLabel}</dt><dd>{tr.attested}</dd></div>
-    </dl>}
-  </div>;
+  const receipt = summary && stage === "done";
+  const date = (iso: string) => new Date(iso).toLocaleDateString(locale, { timeZone: "UTC" });
+  return <>
+    <div className={`answer${notice ? " notice" : ""}`} lang={locale} data-testid={latest && view.notice ? "stage-notice" : undefined}>
+      {stage === "item" && !view.reply && view.order && <p className="order">{tr.order} <bdi>{view.order}</bdi></p>}
+      <h2 lang={turn.locale} tabIndex={latest && !receipt ? -1 : undefined} data-testid={latest && !receipt ? "stage-heading" : undefined}>
+        {turn.message}
+      </h2>
+      {view.facts?.map(fact => <p className="fact" key={fact.name}>
+        <strong>{fact.name} · {tr.decisions[fact.decision]}</strong>
+        {fact.deadline && fact.delivery && <> · {tr.days(fact.days)} · {date(fact.delivery)} – {date(fact.deadline)}
+          {fact.decision === "eligible" && fact.remaining !== null && <> · {tr.remaining(fact.remaining, date(fact.today))}</>}
+        </>}
+      </p>)}
+      {stage === "condition" && (!view.reply || view.reply === "attest") && <p className="fact">{tr.reasonLabel} · {view.reason}</p>}
+      {(view.condition_failed || view.reply === "conditions" || (stage === "condition" && (!view.reply || view.reply === "attest"))) &&
+        <p className="fact">{view.condition_failed ? tr.conditionFailed : tr.conditionLabel} · {tr.attested}</p>}
+    </div>
+    {view.notice === "stale" && <p role="alert" className="notice" lang={locale}>{tr.stale}</p>}
+    {summary && <section className="critical" lang={locale}>
+      <h2 tabIndex={latest && receipt ? -1 : undefined} data-testid={latest && receipt ? "stage-heading" : undefined}>
+        {receipt && <Icon name="check"/>}{receipt ? tr.done : tr.review}
+      </h2>
+      <dl className="summary">
+        {receipt && <div className="receipt">
+          <dt>{tr.receipt}</dt><dd><bdi data-testid={latest ? "return-reference" : undefined}>{result.return_id}</bdi></dd>
+        </div>}
+        <div><dt>{tr.order}</dt><dd><bdi>{view.order}</bdi></dd></div>
+        {view.item && <div>
+          <dt>{tr.product}</dt><dd>{view.items?.[view.item]}<span className="note">{view.variants?.[view.item]}</span></dd>
+        </div>}
+        <div><dt>{tr.reasonLabel}</dt><dd>{view.reason}</dd></div>
+        <div><dt>{tr.conditionLabel}</dt><dd>{tr.attested}</dd></div>
+      </dl>
+    </section>}
+  </>;
 }
 
 function Concierge() {
@@ -87,7 +109,8 @@ function Concierge() {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState<string | null>(null);
-  const [error, setError] = useState<"error" | "expiredSession" | null>(null);
+  const [error, setError] = useState<"error" | "unavailable" | "invalid" | "expiredSession" | null>(null);
+  const [retry, setRetry] = useState<Retry | null>(null);
   const guard = useRef(false);
   const composing = useRef(false);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -163,10 +186,11 @@ function Concierge() {
   async function send(request: Choice, text: string, language = locale, typed = false) {
     if (guard.current || expired) return;
     guard.current = true;
+    const speech = !["present", "confirm", "reset"].includes(request.action);
     focusReply.current = !typed && request.action !== "present";
-    if (typed) setDraft("");
-    setSending(text);
+    setSending(speech ? text : "");
     setError(null);
+    setRetry(null);
     const session = result?.session;
     try {
       const response = await fetch("/api/chat", {
@@ -174,6 +198,10 @@ function Concierge() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...request, session, locale: language }),
       });
+      if (response.status === 400 || response.status === 409) {
+        setError(response.status === 409 ? "expiredSession" : "invalid");
+        return;
+      }
       if (!response.ok) throw new Error("Return request failed");
       const next: Result = await response.json();
       if (request.action === "reset") {
@@ -181,19 +209,21 @@ function Concierge() {
         return;
       }
       if (!next.session || (session && next.session !== session)) {
-        if (typed) setDraft(current => current || draft);
         setError("expiredSession");
         return;
       }
-      if (request.action === "present") {
+      if (!speech) {
         setTurns(history => history.map((turn, i) => i === history.length - 1 ? { ...turn, result: next } : turn));
       } else {
-        setTurns(history => [...history, { text, locale, result: next }]);
+        const message = next.message;
+        if (!message || !next.turn_id) throw new Error("Missing Lou response");
+        setTurns(history => [...history, { text, locale: language, message, result: next }]);
+        if (typed) setDraft("");
       }
       setLocale(next.locale);
     } catch {
-      if (typed) setDraft(current => current || draft);
-      setError("error");
+      setError(speech ? "unavailable" : "error");
+      setRetry({ request, text, language, typed });
     } finally {
       guard.current = false;
       setSending(null);
@@ -211,18 +241,19 @@ function Concierge() {
     setTurns([]);
     setDraft("");
     setError(null);
+    setRetry(null);
     field.current?.focus();
   }
 
   function restart() {
     if (guard.current) return;
     // Retire the server-side review token before dropping the tab's controls.
-    if (!expired && result?.stage === "review") void send({ action: "reset" }, "");
+    if (!expired && result?.session) void send({ action: "reset" }, "");
     else clearConversation();
   }
 
   const items = Object.entries(view?.items ?? {}).map(([id, name]) => ({ id, name, variant: view?.variants?.[id] }));
-  const selected = items.find(item => item.id === view?.item) ?? view?.focus;
+  const selected = view?.focus ?? items.find(item => item.id === view?.item);
   const featured = selected ? [selected] : items.length ? items : [{ id: "N7101-A", name: tr.polo, variant: tr.variant }];
   const look = featured.length > 1 ? "pair" : looks[featured[0].id];
   const info = view?.reply;
@@ -235,8 +266,6 @@ function Concierge() {
   const workflow = !info || info === "confirm" || info === "attest";
   const showExamples = !inProgress && !fit && !view?.targets && !view?.can_prepare &&
     (!choosing || !available.length) && stage !== "done" && selected?.id !== "C8201-A";
-  const source = result?.intake_source === "vertex_gemini" ? "Vertex AI · EU"
-    : result?.intake_source === "local_model" ? tr.localModel : tr.rules;
 
   function reply(id: string, text: string, request: Choice, art?: Look, primary = false) {
     return <button key={id} type="button" data-testid={id} disabled={disabled}
@@ -285,10 +314,13 @@ function Concierge() {
         </div>
         {turns.map((turn, index) => <React.Fragment key={index}>
           <p className="sent" lang={turn.locale}>{turn.text}</p>
-          <Answer result={turn.result} latest={index === turns.length - 1}/>
+          <Answer turn={turn} latest={index === turns.length - 1}/>
         </React.Fragment>)}
         {sending && <p className="sent" aria-hidden="true">{sending}</p>}
-        {error && <p role="alert" className="notice">{tr[error]}</p>}
+        {error && <div role="alert" className="notice">{tr[error]}
+          {retry && <button type="button" className="restart" data-testid="retry-turn"
+            onClick={() => void send(retry.request, retry.text, retry.language, retry.typed)}>{tr.retry}</button>}
+        </div>}
       </div>
       <form className="composer" onSubmit={event => {
         event.preventDefault();
@@ -296,10 +328,14 @@ function Concierge() {
         if (!disabled && !composing.current && text) void send({ action: "chat", message: text }, text, locale, true);
       }}>
         <div className="field">
-          <textarea ref={field} rows={1} maxLength={1000} data-testid="chat-input"
+          <textarea ref={field} rows={1} maxLength={240} data-testid="chat-input"
             aria-label={tr.composer} aria-describedby="privacy" placeholder={result ? tr.write : tr.hint}
-            enterKeyHint="send" autoComplete="off" spellCheck={false} readOnly={expired}
-            value={draft} onChange={event => setDraft(event.currentTarget.value)}
+            enterKeyHint="send" autoComplete="off" spellCheck={false} readOnly={disabled}
+            value={draft} onChange={event => {
+              setDraft(event.currentTarget.value);
+              setError(null);
+              setRetry(null);
+            }}
             onCompositionStart={() => { composing.current = true; }}
             onCompositionEnd={() => { composing.current = false; }}
             onKeyDown={event => {
@@ -319,14 +355,14 @@ function Concierge() {
       <div className="replies" role="group" aria-label={tr.suggestions} aria-busy={pending}>
         {info && !workflow && inProgress && reply("resume-return", tr.resume, { action: "resume" })}
         {Object.entries(view?.targets ?? {}).map(([id, name]) =>
-          reply(`choose-${id}`, name, { action: "chat", message: name }, looks[id]))}
+          reply(`choose-${id}`, name, { action: "item", value: id }, looks[id]))}
         {info && !inProgress && !fit && view?.can_prepare &&
           reply("prepare-return", tr.prepare, { action: "chat", message: tr.prepare })}
         {choosing && available.map(item => reply(`select-item-${item.id}`, items.length === 1 ? tr.select : item.name,
           { action: "item", value: item.id }, looks[item.id]))}
         {((!info && stage === "reason") || fit) && view?.reasons?.slice().sort((a, b) =>
           Number(b.key === view.suggestion) - Number(a.key === view.suggestion)).map(reason =>
-          reply(`reason-${reason.key}`, reason.label, { action: "chat", message: reason.value }))}
+          reply(`reason-${reason.key}`, reason.label, { action: "reason", value: reason.key }))}
         {workflow && stage === "condition" && <>
           {reply("condition-yes", tr.yes, { action: "condition_ok" })}
           {reply("condition-no", tr.no, { action: "condition_no" })}
@@ -351,7 +387,7 @@ function Concierge() {
       <details>
         <summary>{tr.diagnostics}</summary>
         <dl>
-          {result && <div><dt>{tr.source}</dt><dd data-testid="turn-source">{source}</dd></div>}
+          <div><dt>{tr.source}</dt><dd data-testid="turn-source">Gemini 3.8 Flash · Vertex AI · EU</dd></div>
           <div><dt>{tr.policy}</dt><dd>{tr.policyBody}</dd></div>
           <div><dt>{tr.confirmation}</dt><dd>{tr.confirmationBody}</dd></div>
         </dl>

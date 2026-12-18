@@ -187,6 +187,8 @@ h1 span { display: block; margin-block-start: .15rem; color: var(--muted); font-
   background: var(--forest);
 }
 .welcome p, .order { margin-block-end: .375rem; }
+.fact { margin-block-start: .5rem; font-size: .875rem; }
+.notice .restart { display: block; margin-inline-start: 0; }
 .order { color: var(--muted); font-size: .8125rem; }
 h2 { font: inherit; }
 .welcome h2 { font-size: 1.125rem; font-weight: 600; line-height: 1.4; letter-spacing: -.018em; }
@@ -278,7 +280,7 @@ textarea::placeholder { color: var(--muted); opacity: 1; }
   text-underline-offset: .24em;
   text-decoration-color: #94a89b;
 }
-.critical { inline-size: 100%; max-inline-size: 100%; }
+.critical { inline-size: 100%; padding: .75rem; border-block: 1px solid var(--line); }
 .summary { display: grid; gap: .625rem; margin-block-start: .875rem; font-size: .9375rem; }
 .summary > div { display: grid; grid-template-columns: max(27%, 5.5em) minmax(0, 1fr); gap: .5rem; }
 .summary dt { color: var(--muted); }

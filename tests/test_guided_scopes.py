@@ -16,7 +16,7 @@ class GuidedScopeTests(unittest.TestCase):
     def setUp(self):
         scratch = self.enterContext(TemporaryDirectory())
         self.path = Path(scratch) / "returns.sqlite3"
-        self.agent = Agent(ROOT / "data/orders.json", self.path, model=None)
+        self.agent = Agent(ROOT / "data/orders.json", self.path)
 
     def start(self):
         started = self.agent.turn(action="start", value=ORDER, locale="en")

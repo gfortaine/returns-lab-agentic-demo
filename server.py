@@ -7,31 +7,39 @@ from pathlib import Path
 import re
 import sqlite3
 from threading import Lock
-from time import monotonic, perf_counter
-from returns_agent import Agent, ROOT
+from time import monotonic
+from lou_orchestrator import workflow
+from lou_orchestrator.guards import InvalidAnswer, unique_object
+from lou_orchestrator.runtime import Busy, Trace, Unavailable
+from returns_agent import Agent, ROOT, SessionCapacity
 
 
 class _ChatRateLimit:
-    burst = 30
-    per_second = 120 / 60
-
-    def __init__(self):
+    def __init__(self, burst=30, per_minute=120):
+        self.burst = burst
+        self.per_second = per_minute / 60
         self._tokens = self.burst
         self._updated = monotonic()
+        self._blocked_until = 0
         self._lock = Lock()
+
+    def backoff(self):
+        with self._lock:
+            self._blocked_until = monotonic() + 3
 
     def admit(self):
         with self._lock:
             now = monotonic()
             self._tokens = min(self.burst, self._tokens + (now - self._updated) * self.per_second)
             self._updated = now
-            if self._tokens < 1:
+            if now < self._blocked_until or self._tokens < 1:
                 return False
             self._tokens -= 1
             return True
 
 
 _public_chat_limit = _ChatRateLimit()
+_inference_limit = _ChatRateLimit(burst=10, per_minute=12)
 
 
 def https_origin(value):
@@ -50,6 +58,7 @@ def proxy_origin(value):
 
 def make_handler(agent, *, extra_origins=(), public_preview=False):
     extra_origins = frozenset(extra_origins)
+    local_limit = _ChatRateLimit()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
@@ -73,7 +82,7 @@ def make_handler(agent, *, extra_origins=(), public_preview=False):
 
         def do_GET(self):
             if self.path == "/health":
-                self.send({"status":"ok","intent_backend":getattr(agent.model, "source", "offline")})
+                self.send({"status":"ok","intent_backend":"vertex_gemini"})
                 return
             public = {
                 "/": ("index.html", "text/html"),
@@ -95,7 +104,6 @@ def make_handler(agent, *, extra_origins=(), public_preview=False):
         do_HEAD = do_GET
 
         def do_POST(self):
-            t = perf_counter()
             if self.path != "/api/chat":
                 self.send({"error":"Not found"},404)
                 return
@@ -109,35 +117,39 @@ def make_handler(agent, *, extra_origins=(), public_preview=False):
                            for site in self.headers.get_all("Sec-Fetch-Site", []))):
                 self.send({"error":"Unexpected origin"},403)
                 return
-            if public_preview and not _public_chat_limit.admit():
-                self.send({"error":"Preview rate limit reached. Please try again."},429,retry_after=1)
-                return
+            trace = Trace()
+
+            def reject(status, code):
+                trace.log("final", code)
+                self.send({"error": code, "turn_id": trace.turn_id}, status,
+                          retry_after=1 if status == 429 else None)
+
+            if not (_public_chat_limit if public_preview else local_limit).admit():
+                return reject(429, "busy")
             try:
                 n = int(self.headers.get("Content-Length","0"))
-                if not 0 < n <= 8192 or self.headers.get_content_type()!="application/json":
-                    self.send({"error":"Expected a JSON body up to 8 KB"},400)
-                    return
-                body = json.loads(self.rfile.read(n))
-                if not isinstance(body,dict) or set(body)-{"session","message","action","value","locale"}:
+                if (not 0 < n <= 8192 or self.headers.get_content_type() != "application/json"
+                        or len(self.headers.get_all("Content-Length", [])) != 1 or "Transfer-Encoding" in self.headers):
                     raise ValueError()
-                for key,val in body.items():
-                    if val is not None and not isinstance(val,str):
-                        raise ValueError()
-                    if isinstance(val,str) and len(val) > {"message":1000,"value":128}.get(key,64):
-                        raise ValueError()
-                if body.get("action") not in {None,"start","chat","example","resume","present","item","change","reset","cancel","human","confirm","condition_ok","condition_no"}:
-                    raise ValueError()
-                result = agent.turn(sid=body.get("session"), message=body.get("message") or "",
-                                    action=body.get("action"), value=body.get("value"), locale=body.get("locale"))
-            except (ValueError,TypeError):
-                self.send({"error":"Invalid chat request. Please try again."},400)
-                return
+                body = json.loads(self.rfile.read(n), object_pairs_hook=unique_object)
+                result = workflow.turn(agent, body, trace, _inference_limit)
+            except (Busy, SessionCapacity):
+                return reject(429, "busy")
+            except (ValueError, RecursionError):
+                return reject(400, "invalid_request")
+            except workflow.Expired:
+                return reject(409, "expired")
+            except TimeoutError:
+                return reject(503, "timeout")
+            except InvalidAnswer:
+                return reject(503, "invalid_response")
+            except Unavailable:
+                return reject(503, "unavailable")
             except (OSError, sqlite3.Error):
-                print("return_store_unavailable", flush=True)
-                self.send({"error":"The demo store is unavailable. Please try again."},503)
-                return
+                return reject(503, "store_unavailable")
+            if "turn_id" in result:
+                trace.log("final", "accepted")
             self.send(result)
-            print(f"chat_stage={result['stage']} locale={result['locale']} intake={result['intake_source']} elapsed_ms={1000*(perf_counter()-t):.0f}",flush=True)
     return Handler
 
 
@@ -149,15 +161,8 @@ def main():
     parser.add_argument("--proxy-origin", type=proxy_origin, default=os.environ.get("APP_PROXY_ORIGIN"))
     parser.add_argument("--returns", type=Path, default=ROOT/".runtime"/"returns.sqlite3")
     parser.add_argument("--public-preview", action="store_true", help="Enable the shared chat rate limit for a public synthetic preview")
-    intake = parser.add_mutually_exclusive_group()
-    intake.add_argument("--offline", action="store_true", help="Keep inference offline (default)")
-    intake.add_argument("--vertex-intake", action="store_true", help="Permit Vertex EU for fixed fixtures and approved vocabulary cues")
     opts=parser.parse_args()
-    model = None
-    if opts.vertex_intake:
-        from factory.vertex_intake import VertexIntent
-        model = VertexIntent()
-    agent=Agent(ROOT/"data/orders.json", opts.returns, model)
+    agent=Agent(ROOT/"data/orders.json", opts.returns)
     origins = tuple(origin for origin in (opts.https_origin, opts.proxy_origin) if origin)
     handler = make_handler(agent, extra_origins=origins, public_preview=opts.public_preview)
     with ThreadingHTTPServer((opts.host,opts.port),handler) as server:
